@@ -12,6 +12,7 @@ signal finished(next: String, args: Dictionary)
 const BM := preload("res://scripts/battle/battle_model.gd")
 const CRand := preload("res://scripts/systems/c_rand.gd")
 const GameState := preload("res://scripts/events/game_state.gd")
+const SYS := preload("res://scripts/systems/systems_model.gd")
 
 
 ## answers command / impacts from the case's queues (immediately unless `tree` is set)
@@ -40,6 +41,10 @@ class QueueHost:
 		for k: String in c:
 			if c[k] != null:
 				out[k] = int(c[k])
+		# an item: the player opened the item list, which frees the slots whose count is 0
+		# (f_7ea98; the battle screen's list does it in the game)
+		if out.has("item") and st != null:
+			SYS.new().item_list(st, 3)
 		return out
 
 	## event battles (golden "hooks"): the map scripts' effects in call order, replayed as patches

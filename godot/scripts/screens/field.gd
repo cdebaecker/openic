@@ -223,6 +223,10 @@ func _ready() -> void:
 				await _sweep_map(arg.trim_prefix("--sweep-map="))
 				Audio.quit()
 				return
+			if arg.begins_with("--sweep-battles="):
+				await _sweep_battles(arg.trim_prefix("--sweep-battles="))
+				Audio.quit()
+				return
 			if arg.begins_with("--save-out="):
 				# Development (sweep 11): the loaded game saved again as a slot file, after
 				# --save-wait=<n> frames of free control (default 0)
@@ -881,6 +885,57 @@ func _sweep_map(id: String) -> void:
 			print("SWEEP talk ", id, " ", k + 3)
 			_sweep_left(id, "talk %d" % (k + 3))
 	print("SWEEP done ", id)
+
+
+## Development (sweep 14): --sweep-battles=<MAP> after --load-block: the map is loaded as for
+## --sweep-map, then one contact battle per enemy sprite set of the map (actors with enemy
+## attributes: HP at +24), with automatic commands and the party healed before each. Prints
+## "SWEEPBATTLE <map> actor <i> set <id> <result> <frames>"; errors are SCRIPT ERROR lines.
+func _sweep_battles(id: String) -> void:
+	sweep = true
+	auto = true
+	Engine.time_scale = 20.0
+	_busy = true
+	var prog: Dictionary = events.Programs.load_map(id)
+	var e: Dictionary = events.Programs.entries(prog) if not prog.is_empty() else {}
+	var tr: Array = e.get("triggers", [])
+	var p := Vector2i(10, 10)
+	if not tr.is_empty():
+		p = Vector2i(int(tr[0]["x"]), int(tr[0]["y"]) + 2)
+	map = FieldMap.load_map(id)
+	if map == null:
+		print("SWEEPBATTLE nomap ", id)
+		return
+	for i in 3:
+		state.block[GameState.OFF_MAP_ID + i] = id.unicode_at(i)
+	var party := [{"x": p.x, "y": p.y, "facing": 0}, {"x": p.x, "y": p.y + 1, "facing": 0, "h": 2},
+		{"x": p.x, "y": p.y + 2, "facing": 0, "h": 2}]
+	field = FieldLogic.new(map, party, Vector2i(maxi(0, p.x - 11), maxi(0, p.y - 10)))
+	_enter_map(0)
+	var seen := {}
+	var count := 0
+	var battle_sets: Dictionary = GameData.json("data/battle.json").get("battleSets", {})
+	var BattleSpriteSet := load("res://scripts/battle/battle_sprite_set.gd")
+	for i in range(3, events.n_actors):
+		var sp: Dictionary = events.sprites[i]
+		var set_id := int(sp.get("set_id", 0xff))
+		if set_id == 0xff or seen.has(set_id):
+			continue
+		# the enemy attributes: of the battle set (data/battle.json battleSets), else of the field set
+		var bname := str(battle_sets.get(str(set_id), ""))
+		var bset = BattleSpriteSet.load_set(bname) if bname != "" else null
+		var a: Array = bset.data.get("attributes", []) if bset != null else []
+		if a.is_empty() and sp.get("set") != null:
+			a = sp["set"].data.get("attributes", [])
+		if a.size() < 26 or (int(a[24]) | (int(a[25]) << 8)) == 0:
+			continue
+		seen[set_id] = true
+		commands.sys.full_heal(state)
+		var f0 := Engine.get_process_frames()
+		var result: String = await battle(0, i)
+		count += 1
+		print("SWEEPBATTLE %s actor %d set %d %s %d" % [id, i, set_id, result, Engine.get_process_frames() - f0])
+	print("SWEEPBATTLE done %s %d battles" % [id, count])
 
 
 ## Development (--sweep-map): what a script must not leave behind when it ends (f_7c804 closes the

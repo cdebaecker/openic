@@ -82,6 +82,10 @@ func _ready() -> void:
 			# Development: start on a screen (title, options, ...)
 			show_screen(arg.trim_prefix("--screen="))
 			return
+		if arg == "--data-sweep":
+			# Development: load every map and report what does not (scripts/dev/data_sweep.gd)
+			add_child(preload("res://scripts/dev/data_sweep.gd").new())
+			return
 		if arg == "--load-menu":
 			# Development: the title's "Continue" (the load menu first)
 			show_screen("field", {"load_menu": true})

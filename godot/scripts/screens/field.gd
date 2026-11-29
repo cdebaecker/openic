@@ -240,6 +240,7 @@ func _ready() -> void:
 	state.set_be16(GameState.OFF_PARTY_COUNT, 3)
 	for i in 3:
 		state.set_be16(GameState.OFF_PARTY + 2 * i, i)
+		state.set_be16(GameState.OFF_PARTY_B + 2 * i, i)
 	map = FieldMap.load_map(_start["map"])
 	field = FieldLogic.new(map, _start["party"], _start["view"])
 	_enter_map(int(_start["party"][0].get("facing", 2)))
@@ -284,7 +285,9 @@ func _enter_map(facing: int) -> void:
 	var party := []
 	var ids := state.party_ids()
 	for i in field.n:
-		party.append({"x": field.act[i].x, "y": field.act[i].y, "set": ids[i] if i < ids.size() else i})
+		# the member's sprite set: the party's sprite word ($9C9A6, block +$212), not the character
+		party.append({"x": field.act[i].x, "y": field.act[i].y,
+			"set": state.be16(GameState.OFF_PARTY_B + 2 * i) if i < ids.size() else i})
 	events.load_map(map, field, party, facing)
 	_timers.clear()
 	events.sync_party_sprites(_view.party_sets)
@@ -1106,13 +1109,18 @@ func warp_to(dest: String, dest_trigger: int, facing: int, scripts := true) -> v
 		field = FieldLogic.new(m, party, Vector2i.ZERO)
 	field.set_map(m)
 	# Without the VM's arguments (direct doors in development mode): the trigger leading back.
-	if dest_trigger < 0 or dest_trigger >= m.triggers.size():
+	if dest_trigger < 0:
 		dest_trigger = 0
 		for i in m.triggers.size():
 			if str(m.triggers[i].get("dest", "")) == from:
 				dest_trigger = i
 				break
-	_place(dest_trigger, facing & 3, arrival)
+	if dest_trigger >= m.triggers.size():
+		# f_7a100: a trigger the map does not have (IC_MAIN's warp to FKX names its second of
+		# one) places the leader at tile (0, 0); the script's cutscene moves the party from there
+		_place_party(Vector2i.ZERO, facing & 3)
+	else:
+		_place(dest_trigger, facing & 3, arrival)
 	field.last_trigger = dest_trigger
 	state.rt["last_trigger"] = dest_trigger
 	field.pending = -1
@@ -1145,6 +1153,11 @@ func _place(ti: int, f: int, arrival: Vector2i) -> void:
 	var oy := clampi(arrival.y, 0, maxi(th - 1, 0))
 	var lead: Vector2i = [Vector2i(tx + ox, ty - 1), Vector2i(tx + tw + 1, ty + oy),
 		Vector2i(tx + ox, ty + th + 1), Vector2i(tx - 2, ty + oy)][f]
+	_place_party(lead, f)
+
+
+## The party in line behind the leader at `lead`, all facing f.
+func _place_party(lead: Vector2i, f: int) -> void:
 	for k in field.n:
 		var a = field.act[k]
 		var p: Vector2i = lead + BEHIND[f] * k

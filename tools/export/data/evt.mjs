@@ -7,7 +7,8 @@
 //   +22..31 unknown (last 4 bytes look like a checksum)
 // Blocks: actors ($A04DC), triggers ($A034C), block 3 ($A02FC), then part 1 + part 2 copied to
 // the script buffer ($A0654).
-//   actors:   16 bytes of sprite-set ids (table 8 index - 1, $FF = none) + 40 x 8-byte records
+//   actors:   16 bytes of sprite-set ids ($FF = none; each indexes the 3-byte records at ICITY.FIL + $C9D,
+//             whose byte 0 is the table 8 entry) + 40 x 8-byte records
 //             (u16 x, u16 y, u16, u16) — initial actor placement (partially understood)
 //   triggers: 16-byte header + 32 x 12-byte records (f_79b3a):
 //             u16 x, u16 y (map tile units), u8 w, u8 h, u16 entry (part-2 VM offset, run by

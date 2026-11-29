@@ -749,10 +749,11 @@ func _rebuild_party_sets() -> void:
 	var ids: Array = state.party_ids()
 	for i in mini(ids.size(), 3):
 		var s: Dictionary = sprites[i]
-		var set = Actors.sprite_set(int(ids[i]))
+		var set_id: int = state.be16(GameState.OFF_PARTY_B + 2 * i)   # the sprite word $9C9A6
+		var set = Actors.sprite_set(set_id)
 		if set != null and set != s["set"]:
 			s["set"] = set
-			s["set_id"] = int(ids[i])
+			s["set_id"] = set_id
 			Actors.set_action(s, int(s["action"]), int(s["dir"]))
 			Actors.advance(s)
 

@@ -10,9 +10,13 @@ const SpriteSet := preload("res://scripts/field/sprite_set.gd")
 
 static var _sets := {}
 static var _table8 := {}
+static var _set_table := PackedByteArray()
 
 
-## Sprite set id (EVT list / party character) -> SpriteSet, through ICITY.FIL table 8.
+## Sprite set id (the EVT's list, the party's sprite words $9C9A6) -> SpriteSet. f_68822: the id
+## indexes the 256 x 3 bytes at ICITY.FIL + 3229; byte 0 is the ICITY.FIL table 8 entry of the
+## field sprites (0 = none; byte 1 the battle set of table 9, byte 2 a table 10 entry). The entry
+## is id + 1 for the first ids only: many sets, the wandering enemies' above all, share a file.
 static func sprite_set(id: int):
 	if id == 0xff or id < 0:
 		return null
@@ -24,7 +28,9 @@ static func sprite_set(id: int):
 			if int(t["type"]) == 8:
 				for e in t["entries"]:
 					_table8[int(e["index"])] = str(e["file"])
-	var file: String = _table8.get(id + 1, "")
+		_set_table = PackedByteArray(fil.get("unknownPerMap3", []))
+	var entry: int = _set_table[3 * id] if 3 * id < _set_table.size() else id + 1
+	var file: String = _table8.get(entry, "") if entry else ""
 	var s = null
 	if file != "" and GameData.exists("cg9/%s.json" % file.get_basename()):
 		s = SpriteSet.load_set(file.get_basename())

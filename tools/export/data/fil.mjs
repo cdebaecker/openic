@@ -14,7 +14,9 @@
 //            +10 music   table 7 (field music)                                       -> f_69b44(0)
 //            +11 music2  table 7 (second track; loaded by f_69b44(1) when $9DD42==0)
 //          0 = none. All indices are 1-based.
-//   $0C9D  256 x 3 bytes (unknown; small numbers, looks like a per-map table, not read by the loader)
+//   $0C9D  256 x 3 bytes, one record per sprite set id (f_68822): byte 0 = table 8 entry of the field
+//          sprites, byte 1 = table 9 entry of the battle sprites, byte 2 = a table 10 entry; 0 = none
+//          (exported as unknownPerMap3, the name from before it was understood)
 //   $0F9D  13 file tables x 255 entries x 3 bytes (f_6a79c):
 //            +0 u16le group mask: lowest set bit = GROUPnn directory (other bits: alternative copies)
 //            +2 u8 file number -> "X:GROUPnn\%06d.DAT"

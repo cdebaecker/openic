@@ -105,7 +105,7 @@ func _refresh_money() -> void:
 ## A message in a UI window (the original uses the message engine f_72286), then a click.
 func _message(win: Dictionary, bytes: PackedByteArray) -> void:
 	ui.clear(win)
-	ui.print_bytes(win, bytes)
+	ui.print_bytes(win, bytes, true)
 	await ui.wait_click()
 
 
@@ -693,12 +693,12 @@ func _shop_buy(shop: Dictionary, cat: Dictionary) -> void:
 			if qi == 3:
 				offer.push_front(_shop_line(shop, 6))
 			offer.append(_shop_line(shop, 4))
-			ui.print_lines(mw, offer)
+			ui.print_lines(mw, offer, 0, true)
 			var yes := await _confirm()
 			var res: String = sys.shop_buy(host.state, code, qi, yes)
 			if res != "cancel":
 				ui.clear(mw)
-				ui.print_lines(mw, [_shop_line(shop, {"bought": 2, "full": 3, "money": 1}[res])])
+				ui.print_lines(mw, [_shop_line(shop, {"bought": 2, "full": 3, "money": 1}[res])], 0, true)
 				await ui.wait_click()
 			ui.close()
 			_refresh_money()   # after the message window (it covers the money line)
@@ -729,16 +729,16 @@ func _shop_sell(shop: Dictionary) -> void:
 			var total: int = sys.shop_total(code, qi, true, count)
 			var mw := ui.open("shopMsg")
 			if total == 0 or code == 0x201:
-				ui.print_lines(mw, [_shop_line(shop, 7)])
+				ui.print_lines(mw, [_shop_line(shop, 7)], 0, true)
 				await ui.wait_click()
 			else:
 				var offer := screens.shop_offer(code, qty, total)
 				offer.append(_shop_line(shop, 5))
-				ui.print_lines(mw, offer)
+				ui.print_lines(mw, offer, 0, true)
 				var yes := await _confirm()
 				if sys.shop_sell(host.state, int(row["slot"]), qi, yes) == "sold":
 					ui.clear(mw)
-					ui.print_lines(mw, [_shop_line(shop, 2)])
+					ui.print_lines(mw, [_shop_line(shop, 2)], 0, true)
 					await ui.wait_click()
 			ui.close()
 			_refresh_money()

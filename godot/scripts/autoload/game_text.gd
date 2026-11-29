@@ -200,7 +200,10 @@ func decode(bytes: PackedByteArray) -> String:
 ## string printed by the UI printer, as the web build's patcher does (src/text/codec.js
 ## applyRules): each term is replaced in place, padded to its width; full-width ASCII becomes
 ## half-width; the string keeps its byte length (= screen columns).
-func interface_bytes(bytes: PackedByteArray) -> PackedByteArray:
+## pad = false is for sentences (messages in a window, the shop's offer): the terms are replaced
+## without the padding, so the text flows as written instead of keeping gaps and trailing spaces
+## (which wrapped an empty line and pushed the last line out of the window).
+func interface_bytes(bytes: PackedByteArray, pad := true) -> PackedByteArray:
 	_ensure_loaded()
 	if not translated() or _rules.is_empty():
 		return bytes
@@ -220,11 +223,11 @@ func interface_bytes(bytes: PackedByteArray) -> PackedByteArray:
 			var en: PackedByteArray = hit[1]
 			var width := ja.size()
 			var j := i + ja.size()
-			while width < en.size() and j < n and bytes[j] == 0x20:
+			while pad and width < en.size() and j < n and bytes[j] == 0x20:
 				width += 1
 				j += 1
 			out.append_array(en)
-			for k in range(en.size(), width):
+			for k in range(en.size(), width if pad else 0):
 				out.append(0x20)
 			changed = true
 			i = j
@@ -258,7 +261,9 @@ func interface_bytes(bytes: PackedByteArray) -> PackedByteArray:
 			if not run.is_empty():
 				out.append_array(run)
 				var width := 2 if run.size() == 1 and run[0] == 0x20 else j - i
-				if run.size() == 1 and run[0] == 0x20:
+				if not pad:
+					pass
+				elif run.size() == 1 and run[0] == 0x20:
 					out.append(0x20)
 				else:
 					for k in range(run.size(), width):
@@ -274,6 +279,8 @@ func interface_bytes(bytes: PackedByteArray) -> PackedByteArray:
 		i += 1
 	if not changed:
 		return bytes
+	if not pad:
+		return out
 	var end := out.size()
 	while end > 0 and out[end - 1] < 0x20:
 		end -= 1

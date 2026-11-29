@@ -81,12 +81,23 @@ func clear(win: Dictionary) -> void:
 
 ## Print bytes at the window cursor ('%' skipped, $0E n colour, $0A new line, $0C clear; wrap
 ## before a glyph when cx + width > w - 2).
-func print_bytes(win: Dictionary, raw: PackedByteArray) -> void:
-	var bytes := GameText.interface_bytes(raw)
+## flow (sentences: messages, the shop's offer): translated without the column padding, and a
+## translated word that would be cut at the right edge starts on the next line.
+func print_bytes(win: Dictionary, raw: PackedByteArray, flow := false) -> void:
+	var bytes := GameText.interface_bytes(raw, not flow)
+	var wrap_words := flow and GameText.translated()
 	var i := 0
 	var n := bytes.size()
 	while i < n and bytes[i] != 0:
 		var c := bytes[i]
+		if wrap_words and c > 0x20 and c < 0x7f and (i == 0 or bytes[i - 1] == 0x20 or bytes[i - 1] == 0x0a):
+			var e := i
+			while e < n and bytes[e] > 0x20 and bytes[e] < 0x7f:
+				e += 1
+			var room: int = int(win["w"]) - 2
+			if win["cx"] > 0 and win["cx"] + (e - i) > room and e - i <= room:
+				win["cx"] = 0
+				win["cy"] += 1
 		i += 1
 		if c == 0x25:
 			continue
@@ -129,12 +140,12 @@ func print_at(win: Dictionary, cx: int, cy: int, bytes: PackedByteArray) -> void
 
 
 ## Lines printed back to back from (0, 0), the window widened by 2 (money line, static screens).
-func print_lines(win: Dictionary, lines: Array, widen := 0) -> void:
+func print_lines(win: Dictionary, lines: Array, widen := 0, flow := false) -> void:
 	win["w"] += widen
 	win["cx"] = 0
 	win["cy"] = 0
 	for l: PackedByteArray in lines:
-		print_bytes(win, l)
+		print_bytes(win, l, flow)
 	win["w"] -= widen
 
 

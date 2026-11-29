@@ -223,6 +223,28 @@ func _ready() -> void:
 				await _sweep_map(arg.trim_prefix("--sweep-map="))
 				Audio.quit()
 				return
+			if arg.begins_with("--save-out="):
+				# Development (sweep 11): the loaded game saved again as a slot file, after
+				# --save-wait=<n> frames of free control (default 0)
+				# --restore-block=<file>: first SYSTEM > Load > Quick with that checkpoint copy
+				for a2 in OS.get_cmdline_user_args():
+					if a2.begins_with("--restore-block="):
+						auto = true   # (the reload may talk: clicks are answered)
+						state.rt["backup"] = FileAccess.get_file_as_bytes(a2.trim_prefix("--restore-block="))
+						state.rt["checkpoint"] = 1
+						commands.sys.restore_checkpoint(state)
+						_busy = true
+						await _reload_from_state()
+						_busy = false
+				for a2 in OS.get_cmdline_user_args():
+					if a2.begins_with("--save-wait="):
+						for k in a2.trim_prefix("--save-wait=").to_int():
+							await get_tree().process_frame
+				var f := FileAccess.open(arg.trim_prefix("--save-out="), FileAccess.WRITE)
+				f.store_buffer(commands.sys.save_file(state, party_actor_bytes()))
+				f.close()
+				Audio.quit()
+				return
 			if arg.begins_with("--battle="):
 				# Development: a battle right after the start: --battle=MODE,ACTOR (0 = contact with actor)
 				var mb := arg.trim_prefix("--battle=").split(",")

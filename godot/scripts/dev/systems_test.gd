@@ -4,6 +4,9 @@ extends Node
 ## scripts/systems/systems_model.gd and compares the return value, the state block, the run-time
 ## values, the checkpoint copy and the rng state after every call.
 ## Run: godot --headless --path godot -- --systems-test=<golden.json>
+## Also reads the compact files of tools/sweep/systems_all.mjs (every item, spell, effect, weapon,
+## armour, level and shop row): there "states" holds the start blocks and a case has "state" (its
+## index), "patch" (bytes set before the call) and "delta" (the bytes the call changes).
 
 signal finished(next: String, args: Dictionary)
 
@@ -14,12 +17,16 @@ const RT_KEYS := ["targets", "next_map", "pending_trigger", "last_trigger", "fac
 	"checkpoint", "load_mode", "hdd", "drives", "disk_word"]
 
 
+var _states: Array = []
+
+
 func _ready() -> void:
 	var file := ""
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--systems-test="):
 			file = arg.trim_prefix("--systems-test=")
 	var golden: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(file))
+	_states = golden.get("states", []).map(func(b: String) -> PackedByteArray: return Marshalls.base64_to_raw(b))
 	var model := SYS.new()
 	var ok := 0
 	var shown := 0
@@ -49,7 +56,14 @@ func _ready() -> void:
 func _run_case(model: Object, c: Dictionary) -> String:
 	if c["fn"] == "crand":
 		return _run_crand(c)
-	var st := GameState.new(Marshalls.base64_to_raw(c["block"]))
+	var start: PackedByteArray
+	if c.has("state"):
+		start = _states[int(c["state"])].duplicate()
+		for p: Array in c["patch"]:
+			start[int(p[0])] = int(p[1])
+	else:
+		start = Marshalls.base64_to_raw(c["block"])
+	var st := GameState.new(start.duplicate())
 	for k: String in RT_KEYS:
 		if c["rt"].has(k):
 			st.rt[k] = _dec(c["rt"][k])
@@ -75,8 +89,14 @@ func _run_case(model: Object, c: Dictionary) -> String:
 	var d := _diff(_enc(ret), c["ret"], "return")
 	if d != "":
 		return d
-	if Marshalls.raw_to_base64(st.block) != c["blockAfter"]:
-		var want := Marshalls.base64_to_raw(c["blockAfter"])
+	var want: PackedByteArray
+	if c.has("delta"):
+		want = start.duplicate()
+		for p: Array in c["delta"]:
+			want[int(p[0])] = int(p[1])
+	else:
+		want = Marshalls.base64_to_raw(c["blockAfter"])
+	if st.block != want:
 		for i in want.size():
 			if want[i] != st.block[i]:
 				return "block +$%x: godot %d reference %d" % [i, st.block[i], want[i]]

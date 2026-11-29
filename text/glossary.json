@@ -127,15 +127,15 @@
   },
   {
    "k": "d309cf4195ce9bf9:16",
-   "en": "Iron Skin Charm I"
+   "en": "Ironskin Charm I"
   },
   {
    "k": "ca35aae2b02d036a:16",
-   "en": "Iron Skin Charm II"
+   "en": "Ironskin Charm II"
   },
   {
    "k": "e4e997ec88654294:16",
-   "en": "Iron Skin Charm III"
+   "en": "Ironskin Charm III"
   },
   {
    "k": "2f6e6e1237e13c84:16",
@@ -803,7 +803,7 @@
   },
   {
    "k": "2cca18495738d27d:4",
-   "en": "Cure Paralysis"
+   "en": "Cure Para."
   },
   {
    "k": "4815d98555c15c17:6",
@@ -1199,7 +1199,7 @@
   },
   {
    "k": "6d995f48c1b12cec:10",
-   "en": "Police Officer"
+   "en": "Policewoman"
   },
   {
    "k": "26ae115fd42d3f9f:6",
@@ -1219,7 +1219,7 @@
   },
   {
    "k": "463a0ad772dee2cd:8",
-   "en": "Mystery Fiend"
+   "en": "Enigma Fiend"
   },
   {
    "k": "49989b2c8fe9a164:8",
@@ -2026,6 +2026,10 @@
   {
    "k": "add1c1133dd5a8a9:8",
    "en": "Doc's Shop"
+  },
+  {
+   "ja": "(斬糸)",
+   "en": "(R.Wire)"
   },
   {
    "k": "8e4e1b6bd019980b:10",

@@ -41,6 +41,16 @@ func sequence_of(action: int, dir := 0) -> int:
 	return -1
 
 
+## f_75504: the sequence of the action, or of the set's first action when the set has no such
+## action (-1 only for a set without actions).
+func sequence_or_first(action: int) -> int:
+	var seq := sequence_of(action)
+	if seq >= 0:
+		return seq
+	var acts: Array = data.get("actions", [])
+	return int(acts[0]["sequence"]) if not acts.is_empty() else -1
+
+
 func steps(seq: int) -> Array:
 	var seqs: Array = data.get("sequences", [])
 	return seqs[seq]["steps"] if seq >= 0 and seq < seqs.size() else []

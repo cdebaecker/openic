@@ -839,9 +839,9 @@ func _start(i: int, action: int, once: bool) -> void:
 	var s: Dictionary = sprites[i]
 	if s["set"] == null:
 		return
-	var seq: int = s["set"].sequence_of(action)
-	if seq < 0:
-		seq = s["set"].sequence_of(6)
+	# f_75504: the set's sequence for the action, or that of its first action when it has none
+	# (most enemy sets have no entrance action $40: their first action plays instead)
+	var seq: int = s["set"].sequence_or_first(action)
 	s["seq"] = seq
 	s["step"] = 0
 	s["once"] = once
@@ -946,7 +946,7 @@ func _count_flag(rec: int, action: int, bit: int) -> int:
 	if sset == null:
 		return 0
 	var n := 0
-	for st: Dictionary in sset.steps(sset.sequence_of(action)):
+	for st: Dictionary in sset.steps(sset.sequence_or_first(action)):
 		if int(st["flags"]) & bit:
 			n += 1
 	return n

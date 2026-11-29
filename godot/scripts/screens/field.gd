@@ -1235,8 +1235,15 @@ func _place(ti: int, f: int, arrival: Vector2i) -> void:
 	var ty: int = t["y"]
 	var tw: int = t["w"]
 	var th: int = t["h"]
-	var ox := clampi(arrival.x, 0, maxi(tw - 1, 0))
-	var oy := clampi(arrival.y, 0, maxi(th - 1, 0))
+	# the leader's offset in the trigger left ($A1BB0 / $A1BB2), as f_7a100 limits it: negative -> 0,
+	# larger than this trigger's size -> size - 1 (an offset equal to the size is kept: one tile
+	# past the trigger, as in the original)
+	var ox := maxi(arrival.x, 0)
+	if tw < ox:
+		ox = tw - 1
+	var oy := maxi(arrival.y, 0)
+	if th < oy:
+		oy = th - 1
 	var lead: Vector2i = [Vector2i(tx + ox, ty - 1), Vector2i(tx + tw + 1, ty + oy),
 		Vector2i(tx + ox, ty + th + 1), Vector2i(tx - 2, ty + oy)][f]
 	_place_party(lead, f)

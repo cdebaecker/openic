@@ -40,6 +40,7 @@ var windows: Array = []       # open windows: {x, y, w, h, cx, cy, frame: bool}
 var menu_highlight := Rect2i()
 var engine: MessageEngine
 var busy := false             # a script / cutscene is running (the field loop waits)
+var cutscene_running := false # $A1BA2: a cutscene runs (Cutscene.run)
 var kinsoku := true           # message engine: 「」 rules on
 
 # cutscene host fields

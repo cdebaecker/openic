@@ -144,6 +144,7 @@ func run(n: int) -> void:
 		return
 	var saved: int = h.wait_vsyncs
 	wait = 10
+	h.set("cutscene_running", true)   # $A1BA2
 	var p: int = _u16(h.part1, 2 * n) + 2 * h.count
 	while p < h.part1.size() and h.part1[p] != 0x65:   # 'e'
 		var r: Dictionary = await step(h.part1, p)
@@ -160,6 +161,7 @@ func run(n: int) -> void:
 		a.dir = s["dir"]
 		a.step = s["step"]
 	h.wait_vsyncs = saved
+	h.set("cutscene_running", false)
 
 
 ## f_78784: one step at `at`. Returns the parse result ({next, abort}).

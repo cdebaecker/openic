@@ -20,6 +20,9 @@ var window_mask: Image = null
 var ui_tiles: Image = null      # ASDF.CHR (docs/systems-ui.md section 2)
 var picture: Image = null       # event picture shown (picture mode), or null
 var sprite_offsets := {}        # smooth movement: sprite index -> pixel offset (Settings)
+## The VR switch ($9CB38) is on and no cutscene runs ($A1BA2): the sprites show through the
+## overlay's layers
+var see_through := false
 
 
 
@@ -72,6 +75,14 @@ func render(map, field, sprites: Array = [], windows: Array = [], frame_tiles: C
 		var at := screen.pos_of(s["x"], s["y"], v.x, v.y) + (sprite_offsets.get(i, Vector2i.ZERO) as Vector2i)
 		screen.draw_sprite(s["set"], s["frame"], at)
 		_redraw_foreground(map, field, s, v)
+	# the overlay's layers above the main one, over the sprites; then, with the VR switch on, the
+	# sprites again, ORed over them and without their foreground (f_73668, f_7504c pass 1)
+	screen.draw_map(map, v.x, v.y, true)
+	if see_through:
+		for i in order:
+			var s: Dictionary = sprites[i]
+			var at := screen.pos_of(s["x"], s["y"], v.x, v.y) + (sprite_offsets.get(i, Vector2i.ZERO) as Vector2i)
+			screen.draw_sprite(s["set"], s["frame"], at, true)
 	_draw_windows(windows, frame_tiles, boxes)
 	screen.flush()
 

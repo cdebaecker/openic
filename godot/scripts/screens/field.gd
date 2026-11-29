@@ -382,6 +382,7 @@ func render() -> void:
 		_panel = _panel_values()   # redrawn when control is back with the player, not during scripts
 	_panel["lamp"] = _lamp
 	_update_names()
+	_view.see_through = state.be16(0x3a4) != 0 and not events.cutscene_running
 	_view.render(map, field, events.sprites, events.windows, FieldEvents.frame_tiles, _panel, ui_boxes)
 	if _leak_check:
 		_drawn_boxes = []
@@ -523,8 +524,8 @@ func _process(delta: float) -> void:
 	var mx := int(m["x"])
 	var my := int(m["y"])
 	if field.mouse_mode != 0 and pressed and mx > 0x163 and mx <= 0x18b and my > 0xac and my <= 0xc6:
-		# the panel's VR switch ($667BE): SYSTEM > VR透過 (+$3A4) toggles, its lamp follows (the
-		# extra sprite pass it enables in f_73668 is not decoded)
+		# the panel's VR switch ($667BE): SYSTEM > VR透過 (+$3A4) toggles, its lamp follows; the
+		# redraw then draws the sprites over the overlay's layers (FieldView.see_through)
 		state.set_be16(0x3a4, state.be16(0x3a4) ^ 1)
 		render()
 	if menu:
@@ -1201,12 +1202,7 @@ func warp_to(dest: String, dest_trigger: int, facing: int, scripts := true) -> v
 			if str(m.triggers[i].get("dest", "")) == from:
 				dest_trigger = i
 				break
-	if dest_trigger >= m.triggers.size():
-		# f_7a100: a trigger the map does not have (IC_MAIN's warp to FKX names its second of
-		# one) places the leader at tile (0, 0); the script's cutscene moves the party from there
-		_place_party(Vector2i.ZERO, facing & 3)
-	else:
-		_place(dest_trigger, facing & 3, arrival)
+	_place_arrival(m.triggers, dest_trigger, facing & 3, arrival)
 	field.last_trigger = dest_trigger
 	state.rt["last_trigger"] = dest_trigger
 	field.pending = -1
@@ -1230,23 +1226,55 @@ func warp_to(dest: String, dest_trigger: int, facing: int, scripts := true) -> v
 func _place(ti: int, f: int, arrival: Vector2i) -> void:
 	if map.triggers.is_empty():
 		return
-	var t: Dictionary = map.triggers[ti]
+	_place_arrival(map.triggers, ti, f, arrival)
+
+
+func _place_arrival(triggers: Array, ti: int, f: int, arrival: Vector2i) -> void:
+	var tiles := arrival_party(triggers, ti, f, arrival, field.n)
+	_place_party(tiles[0], f)
+	for k in field.n:
+		field.act[k].x = tiles[k].x
+		field.act[k].y = tiles[k].y
+
+
+## f_7a100: the tiles of the `n` party members after arriving by trigger `ti`: in line behind the
+## leader (arrival_lead), a coordinate that would be negative being 0 ($7A44E).
+static func arrival_party(triggers: Array, ti: int, f: int, arrival: Vector2i, n: int) -> Array:
+	var lead := arrival_lead(triggers, ti, f, arrival)
+	var out: Array = []
+	for k in n:
+		var p: Vector2i = lead + BEHIND[f] * k
+		out.append(Vector2i(maxi(p.x, 0), maxi(p.y, 0)))
+	return out
+
+
+## f_7a100: the leader's tile after arriving by trigger `ti` of `triggers` facing `f`, having left
+## a trigger at offset `arrival` from its corner. A trigger the map does not have (IC_MAIN's warp
+## to FKX names its second of one) gives tile (0, 0); the script's cutscene moves the party then.
+## Checked against the original for every trigger of every map (tools/sweep/arrivals_emu.mjs).
+static func arrival_lead(triggers: Array, ti: int, f: int, arrival: Vector2i, width := 2) -> Vector2i:
+	if ti < 0 or ti >= triggers.size():
+		return Vector2i.ZERO
+	var t: Dictionary = triggers[ti]
 	var tx: int = t["x"]
 	var ty: int = t["y"]
 	var tw: int = t["w"]
 	var th: int = t["h"]
 	# the leader's offset in the trigger left ($A1BB0 / $A1BB2), as f_7a100 limits it: negative -> 0,
-	# larger than this trigger's size -> size - 1 (an offset equal to the size is kept: one tile
-	# past the trigger, as in the original)
+	# larger than this trigger's size byte (its size - 1) -> the byte - 1; an offset equal to the
+	# byte is kept
 	var ox := maxi(arrival.x, 0)
 	if tw < ox:
 		ox = tw - 1
 	var oy := maxi(arrival.y, 0)
 	if th < oy:
 		oy = th - 1
-	var lead: Vector2i = [Vector2i(tx + ox, ty - 1), Vector2i(tx + tw + 1, ty + oy),
+	# facing up or down ($7A334): a member's right edge does not pass the trigger's (x + width - 1
+	# <= tx + byte), so the 2-wide party stands at tx + byte - 1 at most
+	if f == 0 or f == 2:
+		ox = mini(ox, tw + 1 - width)
+	return [Vector2i(tx + ox, ty - 1), Vector2i(tx + tw + 1, ty + oy),
 		Vector2i(tx + ox, ty + th + 1), Vector2i(tx - 2, ty + oy)][f]
-	_place_party(lead, f)
 
 
 ## The party in line behind the leader at `lead`, all facing f.

@@ -26,6 +26,10 @@ var sub_size := Vector2i.ZERO        # the overlay layer's own size in metatiles
 ## the view through its scroll mode (FieldLogic.scroll_sub) and by builtin 11
 var sub_origin := Vector2i.ZERO
 var sub_scroll := {}                 # its header bytes 29-31 (f_73d0e)
+## Where the main layer is among the three, from the top (f_74130: bits 6-7 of byte 29 of the
+## main layer file's header, 2-3 = last): 0 on 122 maps, 1 on 19 (A10, E50, J80...: the overlay's
+## first layer is above it), 2 on 9 (C50, E5B, H60...: both are)
+var vr_place := 0
 ## The second sub layer (the sub map file's second layer: $9C8C4 / $9C8C6, f_744b4), under the
 ## overlay, with the overlay's tileset; builtin 11 scrolls it
 var sub2_cells := PackedByteArray()
@@ -77,6 +81,7 @@ func _load(m: Dictionary) -> bool:
 	width = layer["width"]
 	height = layer["height"]
 	vr_cells = _cells(layer)
+	vr_place = mini((int(layer.get("scroll", {}).get("b29", 0)) >> 6) & 3, 2)
 	vr_meta = _metatiles(vr["metatiles"])
 	if m.get("subMap") != null:
 		var sub: Dictionary = GameData.json("data/" + m["subMap"]["json"])
@@ -110,7 +115,10 @@ func _load(m: Dictionary) -> bool:
 	attr_words = PackedInt32Array(vr_chr.get("attrWords", []))
 	if m.get("event") != null:
 		event = GameData.json("data/" + m["event"]["json"])
-		triggers = event.get("triggers", [])
+		# the EVT's trigger count (header byte 18, $A063E) is what the original walks (f_79b3a)
+		# and arrives by (f_7a100): 30 files have records past it ("active" false), left over
+		# from other versions of the map, which nothing reads
+		triggers = event.get("triggers", []).filter(func(t: Dictionary) -> bool: return t.get("active", true))
 	return true
 
 

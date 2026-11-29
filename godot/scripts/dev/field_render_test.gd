@@ -68,6 +68,7 @@ func _check(dir: String, scenario: String, diff_dir: String) -> Array:
 		map.vr_cells = Marshalls.base64_to_raw(f0["cellsB64"])
 	var field = FieldLogic.new(map, f0["party"], Vector2i(f0["view"][0], f0["view"][1]))
 	var flips: Array = t.get("flips", [])
+	_view.see_through = int(t.get("vrSwitch", 0)) != 0   # the VR switch as the trace had it
 	if flips.is_empty():
 		push_error("%s: no flips (record the trace again with tools/field/trace.mjs)" % scenario)
 		return [0, 0, " no flips"]
@@ -200,6 +201,8 @@ func _render_diff(map, field, fl: Dictionary, palette: PackedByteArray, want: Pa
 	field.view = Vector2i(fl["view"][0], fl["view"][1])
 	if fl.has("subView"):
 		map.sub_origin = Vector2i(fl["subView"][0], fl["subView"][1])   # the overlay's origin $9C8C0
+	if fl.has("sub2View"):
+		map.sub2_origin = Vector2i(fl["sub2View"][0], fl["sub2View"][1])   # its second layer's, $9C8C4
 	var sprites := []
 	for sp: Dictionary in fl["sprites"]:
 		var sprite_set = _sprite_set(sp["set"])

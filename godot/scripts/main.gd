@@ -26,6 +26,7 @@ const SCREENS := {
 	"settings_test": preload("res://scripts/dev/settings_test.gd"),
 	"cutscene_player_test": preload("res://scripts/dev/cutscene_player_test.gd"),
 	"hd_test": preload("res://scripts/dev/hd_test.gd"),
+	"arrivals_test": preload("res://scripts/dev/arrivals_test.gd"),
 }
 
 const TESTS := {
@@ -34,7 +35,7 @@ const TESTS := {
 	"--message-test=": "message_test", "--field-render-test=": "field_render_test",
 	"--cutscene-test=": "cutscene_test", "--disk-files=": "disk_files",
 	"--ui-fit=": "ui_fit", "--battle-fit=": "battle_fit", "--settings-test": "settings_test",
-	"--cutscene-player-test=": "cutscene_player_test", "--hd-test=": "hd_test",
+	"--cutscene-player-test=": "cutscene_player_test", "--hd-test=": "hd_test", "--arrivals-test=": "arrivals_test",
 }
 
 const UpscaleShader := preload("res://shaders/upscale.gdshader")

@@ -74,7 +74,7 @@ export class OPM {
     this.sampleRate = 48000;
     this.egCnt = 0; this.egAcc = 0;
     this.lfoPhase = 0; this.lfoFreq = 0; this.lfoWave = 0; this.amd = 0; this.pmd = 0;
-    this.lfoNoise = 0; this.lfoNoiseCnt = 0;
+    this.lfoNoise = 0; this.lfoNoiseCnt = 0; this.lfoRand = 1;
     this.noise = 0; this.noiseLFSR = 1; this.noiseAcc = 0; this.noiseFreq = 0;
     this.addr = 0;
     this.timerA = 0; this.timerB = 0;
@@ -295,7 +295,12 @@ export class OPM {
       while (this.egAcc >= 1) { this.egAcc -= 1; this.egTick(); }
       // LFO
       this.lfoPhase += this.lfoFreq / this.sampleRate;
-      if (this.lfoPhase >= 1) { this.lfoPhase -= 1; this.lfoNoise = Math.random(); }
+      if (this.lfoPhase >= 1) {
+        this.lfoPhase -= 1;
+        // noise waveform: a fixed sequence (not Math.random: the same song must render the same twice)
+        this.lfoRand = (Math.imul(this.lfoRand, 1103515245) + 12345) >>> 0;
+        this.lfoNoise = ((this.lfoRand >>> 16) & 0xff) / 255;
+      }
       const [lfoAm, lfoPm] = this.lfoValue();
       // noise
       if (this.noise & 0x80) {

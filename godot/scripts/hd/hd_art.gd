@@ -20,17 +20,23 @@ extends RefCounted
 const SCALE := 2
 const DIR := "user://hd"
 ## Bump when the baked pictures change (format, model, list): the game rebuilds them.
-const VERSION := 4
+const VERSION := 5
 
 static var _textures := {}
 static var _ready_state := -1   # -1 unknown, 0 no, 1 yes
 static var _pid := -1           # the helper process building the pictures
+## Tests: the choice never starts the helper process.
+static var dry := false
+## Tests (scripts/dev/hd_test.gd): every key the loaders register, with its index image
+static var track := false
+static var registered := {}
 
 
 ## The HD pictures are built and current.
 static func built() -> bool:
 	if _ready_state < 0:
-		var m: Variant = JSON.parse_string(FileAccess.get_file_as_string(DIR.path_join("manifest.json")))
+		var text := FileAccess.get_file_as_string(DIR.path_join("manifest.json"))
+		var m: Variant = JSON.parse_string(text) if text != "" else null
 		_ready_state = 1 if m is Dictionary and int(m.get("version", 0)) == VERSION \
 			and str(m.get("data", "")) == data_stamp() else 0
 	return _ready_state == 1
@@ -47,6 +53,8 @@ static func forget() -> void:
 ## again, with a renderer that has a RenderingDevice (the game itself runs the Compatibility one),
 ## minimized. False if it could not be started.
 static func start_build() -> bool:
+	if dry:
+		return false
 	if building():
 		return true
 	var args := PackedStringArray()
@@ -100,6 +108,8 @@ static func data_stamp() -> String:
 static func register(img: Image, key: String) -> void:
 	if img != null:
 		img.set_meta("hd", key)
+		if track:
+			registered[key] = img
 
 
 static func key_of(img: Image) -> String:

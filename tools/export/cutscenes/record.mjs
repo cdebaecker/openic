@@ -229,6 +229,7 @@ export class Recorder {
       });
     };
     const rect = (o) => { const a = base + o; return { dx: m.r16(a), dy: m.r16(a + 2), sx: m.r16(a + 4), sy: m.r16(a + 6), w: m.r16(a + 8), h: m.r16(a + 10) }; };
+    if (P.textClear) at(P.textClear, () => this.emit({ op: 'text', name: 'T_CLEAR' }));
     if (P.picDone) at(P.picDone, () => this.emit({ op: 'loadPic', file: this.str(base + P.picName), buffer: hex(base + P.picBuffer, 6) }));
     if (P.grpDone) at(P.grpDone, () => this.emit({ op: 'loadGrp', file: this.str(base + P.grpName), buffer: 'e00000' }));
     // Drawing primitives: parameters read at entry, event emitted when the drawing is finished

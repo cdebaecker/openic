@@ -18,6 +18,9 @@ const FAST_FORWARD := 8.0
 const NARRATION_COL := 13
 const NARRATION_ROW := 24
 const NARRATION_ROWS := 3
+## Rows a translated part may take: down to row 29, the last the original's own narration
+## prints on (the notes of R. Mortimer); the screen is empty below the pictures.
+const NARRATION_MAX_ROWS := 6
 const NARRATION_WIDTH := 46
 
 var cutscene := "opening"
@@ -51,9 +54,11 @@ var _subtitle := Label.new()
 # English narration shown in place of the Japanese one (null when not active).
 var _narration: Variant = null
 
-# Development: `-- --cutscene-shots=f1,f2,... --shot-dir=<dir>` jumps to those timeline frames
+# Development: `-- --screen=cutscene [--cutscene-name=ending] --cutscene-shots=f1,f2,...
+# --shot-dir=<dir>` jumps to those timeline frames
 # and saves the screen as <dir>/<name>_f<frame>.png (to compare with the emulator), then quits.
 var _shot_frames: Array[int] = []
+var _no_text := false   # --cutscene-no-text: shots without the text layer (tools/sweep/cutscene_frames.py)
 var _shot_dir := ""
 var _shot_wait := 0
 var _shot_path := ""
@@ -67,6 +72,9 @@ func setup(args: Dictionary) -> void:
 
 func _ready() -> void:
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--cutscene-name="):
+			cutscene = arg.trim_prefix("--cutscene-name=")   # development, with --screen=cutscene
 	var bg := ColorRect.new()
 	bg.color = Color.BLACK
 	bg.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -103,6 +111,8 @@ func _ready() -> void:
 				_shot_frames.append(f.to_int())
 		elif arg.begins_with("--shot-dir="):
 			_shot_dir = arg.trim_prefix("--shot-dir=")
+		elif arg == "--cutscene-no-text":
+			_no_text = true
 	_shot_frames.sort()
 	if " --story-route=" in " " + " ".join(OS.get_cmdline_user_args()):
 		print("Cutscene %s: %d steps, frames %d-%d" % [cutscene, _steps.size(), int(_frame), _end_frame])
@@ -259,7 +269,7 @@ func _update_display() -> void:
 	_text.position = rect.position
 	_text.size = rect.size
 	_text.scroll = Vector2i(_crtc[10] & 1023, _crtc[11] & 1023)
-	_text.visible = (_vc[2] & 0x20) != 0
+	_text.visible = (_vc[2] & 0x20) != 0 and not _no_text
 	_text.modulate = Color(1, 1, 1) * (_contrast / 15.0)
 
 	for p in 4:
@@ -355,7 +365,7 @@ func _zmusic(op: Dictionary) -> void:
 
 func _text_op(op: Dictionary) -> void:
 	match op["name"]:
-		"B_CLR_ST":
+		"B_CLR_ST", "T_CLEAR":   # (T_CLEAR: the ending's own wipe of text VRAM, between scenes)
 			_text.clear()
 			_narration = null
 		"B_PRINT":
@@ -373,7 +383,12 @@ func _text_op(op: Dictionary) -> void:
 			elif _narration != null and y >= NARRATION_ROW and y < NARRATION_ROW + NARRATION_ROWS:
 				return  # the Japanese clearing its rows: the English redraws them
 			else:
-				_text.put(x, y, text, int(op.get("color", 3)))
+				# B_PUTMES writes its whole length (d4 + 1 cells), blank after the string: the staff
+				# roll prints empty lines to wipe the rows the text plane brings round again
+				var end := _text.put(x, y, text, int(op.get("color", 3)))
+				var until := x + int(op.get("len", 0))
+				if until > end:
+					_text.put(end, y, " ".repeat(until - end))
 
 
 ## Speaker names are right-aligned in the first 12 cells (6 full-width characters).
@@ -418,8 +433,8 @@ func _narration_progress() -> void:
 	for l in lines:
 		total += l.length()
 	var shown := ceili(total * minf(1.0, float(n["printed"]) / float(lengths[seg])))
-	_text.clear_rows(NARRATION_ROW, NARRATION_ROW + NARRATION_ROWS - 1)
-	for r in mini(lines.size(), NARRATION_ROWS):
+	_text.clear_rows(NARRATION_ROW, NARRATION_ROW + NARRATION_MAX_ROWS - 1)
+	for r in mini(lines.size(), NARRATION_MAX_ROWS):
 		var line: String = lines[r]
 		_text.put(NARRATION_COL, NARRATION_ROW + r, line.left(shown), 3)
 		shown -= line.length()

@@ -23,6 +23,9 @@ const SCREENS := {
 	"battle_test": preload("res://scripts/dev/battle_test.gd"),
 	"ui_test": preload("res://scripts/dev/ui_test.gd"),
 	"battle_arena_test": preload("res://scripts/dev/battle_arena_test.gd"),
+	"settings_test": preload("res://scripts/dev/settings_test.gd"),
+	"cutscene_player_test": preload("res://scripts/dev/cutscene_player_test.gd"),
+	"hd_test": preload("res://scripts/dev/hd_test.gd"),
 }
 
 const TESTS := {
@@ -30,7 +33,8 @@ const TESTS := {
 	"--ui-test=": "ui_test", "--systems-test=": "systems_test", "--battle-test=": "battle_test",
 	"--message-test=": "message_test", "--field-render-test=": "field_render_test",
 	"--cutscene-test=": "cutscene_test", "--disk-files=": "disk_files",
-	"--ui-fit=": "ui_fit", "--battle-fit=": "battle_fit",
+	"--ui-fit=": "ui_fit", "--battle-fit=": "battle_fit", "--settings-test": "settings_test",
+	"--cutscene-player-test=": "cutscene_player_test", "--hd-test=": "hd_test",
 }
 
 const UpscaleShader := preload("res://shaders/upscale.gdshader")
@@ -67,6 +71,8 @@ func _ready() -> void:
 		if arg.begins_with("--upscaler="):
 			# Development: an upscaler for this run only (screenshots)
 			Settings.upscaler = arg.trim_prefix("--upscaler=")
+		elif arg.begins_with("--language="):
+			GameText.language = arg.trim_prefix("--language=")   # development: for this run only
 	_apply_upscaler()
 	var Autopilot := preload("res://scripts/dev/autopilot.gd")
 	if Autopilot.requested() != "":

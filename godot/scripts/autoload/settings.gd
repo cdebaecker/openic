@@ -41,6 +41,8 @@ const EXTRA_AXES := {"ui_up": [JOY_AXIS_LEFT_Y, -1.0], "ui_down": [JOY_AXIS_LEFT
 	"ui_left": [JOY_AXIS_LEFT_X, -1.0], "ui_right": [JOY_AXIS_LEFT_X, 1.0]}
 const EXTRA_MOUSE := {"confirm": MOUSE_BUTTON_LEFT, "cancel": MOUSE_BUTTON_RIGHT}
 
+## The file the options are kept in (the settings test uses its own)
+var path := PATH
 var fullscreen := false
 var window_scale := 2
 var pixel_perfect := false
@@ -201,6 +203,13 @@ func key_name(action: String) -> String:
 	return OS.get_keycode_string(int(keys.get(action, 0)))
 
 
+## A text naming the quick save keys by their defaults (F5 / F9), with the keys bound now.
+func with_keys(text: String) -> String:
+	if int(keys["quick_save"]) == KEY_F5 and int(keys["quick_load"]) == KEY_F9:
+		return text
+	return text.replace("F5", "").replace("F9", key_name("quick_load")).replace("", key_name("quick_save"))
+
+
 func button_name(action: String) -> String:
 	var names := {JOY_BUTTON_A: "A", JOY_BUTTON_B: "B", JOY_BUTTON_X: "X", JOY_BUTTON_Y: "Y",
 		JOY_BUTTON_BACK: "Back", JOY_BUTTON_START: "Start", JOY_BUTTON_LEFT_SHOULDER: "LB",
@@ -213,7 +222,7 @@ func button_name(action: String) -> String:
 
 func load_settings() -> void:
 	var cf := ConfigFile.new()
-	if cf.load(PATH) != OK:
+	if cf.load(path) != OK:
 		return
 	fullscreen = bool(cf.get_value("display", "fullscreen", fullscreen))
 	window_scale = clampi(int(cf.get_value("display", "scale", window_scale)), 1, 4)
@@ -230,13 +239,18 @@ func load_settings() -> void:
 	var dev := str(cf.get_value("audio", "device", music_device))
 	music_device = dev if dev in ["fm", "msx", "mt32"] else "fm"
 	live_synth = bool(cf.get_value("audio", "live_synth", live_synth))
-	game_speed = float(cf.get_value("game", "speed", game_speed))
-	battle_speed = float(cf.get_value("game", "battle_speed", battle_speed))
+	game_speed = _speed(cf.get_value("game", "speed", game_speed))
+	battle_speed = _speed(cf.get_value("game", "battle_speed", battle_speed))
 	for k: String in FIXES:
 		fixes[k] = bool(cf.get_value("fixes", k, fixes[k]))
 	for a: Array in ACTIONS:
 		keys[a[0]] = int(cf.get_value("keys", a[0], keys[a[0]]))
 		buttons[a[0]] = int(cf.get_value("buttons", a[0], buttons[a[0]]))
+
+
+## A speed of the file: one of SPEEDS (0 would stop the game's clock for good).
+func _speed(v: Variant) -> float:
+	return float(v) if float(v) in SPEEDS else 1.0
 
 
 func save_settings() -> void:
@@ -259,5 +273,5 @@ func save_settings() -> void:
 	for a: Array in ACTIONS:
 		cf.set_value("keys", a[0], keys[a[0]])
 		cf.set_value("buttons", a[0], buttons[a[0]])
-	cf.save(PATH)
+	cf.save(path)
 	changed.emit()

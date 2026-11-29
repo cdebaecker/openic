@@ -514,7 +514,11 @@ func bake(src: Image, palette: PackedColorArray, hide_unmasked: bool) -> Image:
 	var pal := rd.storage_buffer_create(pal_bytes.size(), pal_bytes)
 	var col := rd.storage_buffer_create(n * 4)
 	var tmp := rd.storage_buffer_create(n * 4)
-	var out := rd.storage_buffer_create(n * 16)
+	# (zeroed: the skipped tiles are never written, and a new buffer holds what the one before
+	# it left, an earlier picture's texels with their "shown" bits)
+	var zero := PackedByteArray()
+	zero.resize(n * 16)
+	var out := rd.storage_buffer_create(n * 16, zero)
 	_list = rd.compute_list_begin()
 	_dispatch("colour", [idx, col, pal], _push([n, 1 if hide_unmasked else 0]), ceili(n / 64.0), 1, 1)
 	if hide_unmasked:

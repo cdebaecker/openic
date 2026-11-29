@@ -107,7 +107,7 @@ func _build_rows() -> void:
 	for a: Array in Settings.ACTIONS:
 		_rows.append({"kind": "bind", "id": a[0], "label": [a[1], a[2], a[5] if a.size() > 5 else ""]})
 	_rows.append({"kind": "button", "id": "import",
-		"label": ["Import saves from a disk image… (or drop it here)", "ディスクイメージからセーブを読み込む…", "Importer des sauvegardes d'une image disque… (ou la déposer ici)"]})
+		"label": ["Import saves from a disk image… (or drop it here)", "ディスクイメージからセーブを読み込む…", "Importer les sauvegardes d'un disque… (ou le déposer ici)"]})
 	_rows.append({"kind": "button", "id": "reset", "label": ["Reset controls", "操作を初期設定に戻す", "Réinitialiser les commandes"]})
 	_rows.append({"kind": "button", "id": "back", "label": ["Back", "戻る", "Retour"]})
 
@@ -128,7 +128,7 @@ func _value(row: Dictionary) -> String:
 			return _on_off(bool(Settings.fixes[row["id"]]))
 		"bind":
 			if _capture == row["id"]:
-				return _t("Press a key or button…", "キーかボタンを押して…", "Appuyez sur une touche ou un bouton…")
+				return _t("Press a key or button…", "キーかボタンを押して…", "Touche ou bouton…")
 			return "%s / %s" % [Settings.key_name(row["id"]), Settings.button_name(row["id"])]
 		"opt":
 			return _opt_value(str(row["id"]))
@@ -164,13 +164,13 @@ func _opt_value(id: String) -> String:
 				return _t("FM (MSX turbo R)", "FM音源（MSX turbo R）", "FM (MSX turbo R)")
 			if Audio.devices().size() == 1:
 				if Audio.has_msx_data():
-					return _t("FM (the MSX music needs live synthesis)", "FM音源（MSX版にはリアルタイム合成が必要）",
-						"FM (la musique MSX demande la synthèse en direct)")
-				return _t("FM (no other music data)", "FM音源（他の音源データなし）", "FM (pas d'autres données)")
+					return _t("FM (MSX needs live synth)", "FM（MSX版は合成が必要）",
+						"FM (MSX : synthé. requise)")
+				return _t("FM (no other music data)", "FM（他の音源データなし）", "FM (pas d'autres données)")
 			return _t("FM (X68000)", "FM音源（X68000）", "FM (X68000)")
 		"synth":
 			if not Audio.can_synthesize():
-				return _t("Recorded (no synthesizer)", "録音（シンセなし）", "Enregistrée (pas de synthétiseur)")
+				return _t("Recorded (no synthesizer)", "録音（シンセなし）", "Enregistrée (sans synthé.)")
 			if Settings.live_synth or not Audio.has_recorded_music():
 				return _t("Live (ymfm)", "リアルタイム（ymfm）", "En direct (ymfm)")
 			return _t("Recorded", "録音", "Enregistrée")
@@ -197,8 +197,8 @@ func _hd_value() -> String:
 	if p.has("fraction"):
 		return _t("HD anime: making it… %d %%", "HDアニメ：作成中… %d%%", "HD anime : création… %d %%") 			% floori(100.0 * float(p["fraction"]))
 	if p.get("error", "") == "gpu":
-		return _t("HD anime (needs Vulkan / D3D12)", "HDアニメ（Vulkan／D3D12が必要）", "HD anime (Vulkan / D3D12 requis)")
-	return _t("HD anime (stopped: choose again)", "HDアニメ（中断：もう一度選択）", "HD anime (arrêté : rechoisir)")
+		return _t("HD: needs Vulkan / D3D12", "HD：Vulkan／D3D12が必要", "HD : Vulkan / D3D12 requis")
+	return _t("HD: stopped, choose again", "HD：中断、もう一度選択", "HD : arrêté, rechoisir")
 
 
 func _process(_delta: float) -> void:
@@ -219,7 +219,7 @@ func _refresh() -> void:
 	for i in _labels.size():
 		var r := _top + i
 		var header: bool = r < _rows.size() and _rows[r]["kind"] == "header"
-		_labels[i].text = GameText.pick_list(_rows[r]["label"]) if r < _rows.size() else ""
+		_labels[i].text = Settings.with_keys(GameText.pick_list(_rows[r]["label"])) if r < _rows.size() else ""
 		_values[i].text = _value(_rows[r]) if r < _rows.size() else ""
 		_labels[i].position.x = 12 if header else 22
 		if header:
@@ -394,7 +394,7 @@ func _change_opt(id: String, d: int) -> void:
 			Settings.sfx_volume = clampi(Settings.sfx_volume + 10 * d, 0, 100)
 			Audio.play_sfx("se_01")
 		"language":
-			GameText.language = GameText.next_language()
+			GameText.language = str(_cycle(GameText.LANGUAGES, GameText.language, d))
 		"smooth":
 			Settings.smooth_movement = not Settings.smooth_movement
 		"quick_saves":

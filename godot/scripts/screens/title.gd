@@ -161,11 +161,11 @@ func _refresh() -> void:
 	_cursor.position = Vector2(12, 14 + _selected * ROW_H)
 	if _items == MODE_ITEMS:
 		var help: Array = MODE_HELP.get(_items[_selected][2], ["", "", ""])
-		_status.text = GameText.pick(help[1], help[0], help[2])
+		_status.text = Settings.with_keys(GameText.pick(help[1], help[0], help[2]))
 
 
 func _label(item: Array) -> String:
-	var text := GameText.pick(item[1], item[0], item[3])
+	var text := Settings.with_keys(GameText.pick(item[1], item[0], item[3]))
 	if item[2] == "language":   # shows the current language; choosing it switches to the next
 		text += GameText.pick(": ", "：", " : ") + GameText.LANGUAGE_NAMES[GameText.language]
 	return text

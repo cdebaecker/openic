@@ -24,6 +24,11 @@ func _ready() -> void:
 			DirAccess.make_dir_recursive_absolute(diff_dir)
 	var golden: Dictionary = JSON.parse_string(FileAccess.get_file_as_string(file))
 	var view := BattleView.new()
+	# sweep 24: with --upscaler=hd the blits are also recorded for the HD layer, as in the game;
+	# the index picture compared here must not change
+	if Settings.upscaler == "hd" and preload("res://scripts/hd/hd_art.gd").built():
+		view.hd_layer = preload("res://scripts/hd/hd_layer.gd").new()
+		print("HD layer on")
 	var map := ""
 	var ok := 0
 	var px_ok := 0

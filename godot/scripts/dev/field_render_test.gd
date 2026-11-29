@@ -36,6 +36,11 @@ func _ready() -> void:
 		elif arg.begins_with("--only="):
 			only = arg.trim_prefix("--only=").split(",")
 	_view = FieldView.new()
+	# sweep 24: with --upscaler=hd the blits are also recorded for the HD layer, as in the game;
+	# the index picture compared here must not change
+	if Settings.upscaler == "hd" and preload("res://scripts/hd/hd_art.gd").built():
+		_view.screen.hd_layer = preload("res://scripts/hd/hd_layer.gd").new()
+		print("HD layer on")
 	var names := Array(DirAccess.get_files_at(dir)).filter(func(f: String) -> bool: return f.ends_with(".json"))
 	names.sort()
 	if not only.is_empty():

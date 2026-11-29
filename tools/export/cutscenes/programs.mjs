@@ -51,6 +51,8 @@ export const PROGRAMS = {
     fadeVars: { index: 0x5808, from: 0x580c, to: 0x580e },    // index is a long in both programs
     // narration engine (see src/text/ending.js): fetch of the next pair, script pointer
     narration: { read: [0x2b34, null], ptr: 0x2e32 },  // $466E4 / $469E2 (as in src/text/ending.js)
+    // $487D6: fills text VRAM ($E00000, all four planes) with 0, without IOCS; hooked at its exit
+    textClear: [0x4c3e, 0x4cdf],
   },
   'MENU68.X': {
     // C program (XC library). Reference base $65C70. Arguments are on the stack (C calling).

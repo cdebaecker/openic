@@ -116,12 +116,25 @@ func run_entry(entry: int, r0 := -1, program := {}) -> String:
 	return status
 
 
+## f_7c804 (kinds 0 and 1): a script started by the field (map load, trigger, talk, new game). When
+## it ends, an event picture ends and the message window and every other window close (f_7b2e6,
+## f_7d4fc, f_7b2c4): a script whose last statement is a message does not leave it on screen.
+## Entry 0 runs nothing and closes nothing.
+func run_script(entry: int, r0 := -1, program := {}) -> String:
+	if not entry:
+		return "done"
+	var status: String = await run_entry(entry, r0, program)
+	if picture_mode or not windows.is_empty():
+		_close_message_and_picture()
+	return status
+
+
 ## After a map load: enter (+0) then always (+4); after loading a saved game, load (+2) then always.
 func on_map_loaded(from_save := false) -> void:
 	if entries.is_empty():
 		return
-	await run_entry(entries["load"] if from_save else entries["enter"])
-	await run_entry(entries["always"])
+	await run_script(entries["load"] if from_save else entries["enter"])
+	await run_script(entries["always"])
 
 
 ## The leader stepped into trigger i (f_79d4c): the trigger's entry.
@@ -129,7 +142,7 @@ func on_trigger(i: int) -> void:
 	state.rt["last_trigger"] = i
 	state.rt["main_warp"] = 0   # f_79d4c clears the warp request ($A258A) before the trigger's entry
 	if i >= 0 and i < entries.get("triggers", []).size():
-		await run_entry(entries["triggers"][i]["entry"])
+		await run_script(entries["triggers"][i]["entry"])
 
 
 ## The leader walked into a talk actor (f_79e68): auto-walk stops; an actor without a talk entry
@@ -150,8 +163,8 @@ func on_talk(actor: int) -> void:
 	screen.render()
 	var lt: int = state.rt["last_trigger"]
 	var pre: int = entries["triggers"][lt]["entry"] if lt >= 0 and lt < entries["triggers"].size() else entries["talk_pre"]
-	await run_entry(pre)
-	await run_entry(talk)
+	await run_script(pre)
+	await run_script(talk)
 
 
 # --- VM host -----------------------------------------------------------------------------------------

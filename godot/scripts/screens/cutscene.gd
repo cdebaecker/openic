@@ -171,7 +171,7 @@ func _process_shots() -> void:
 		print("Cutscene shot: ", _shot_path)
 		_shot_path = ""
 		if _shot_frames.is_empty():
-			get_tree().quit()
+			Audio.quit()
 		return
 	var target := _shot_frames.pop_front() as int
 	while _step < _steps.size() and int(_steps[_step]["f"]) <= target:

@@ -78,7 +78,7 @@ func _process(_delta: float) -> void:
 		if _shot_frames > 3:
 			get_viewport().get_texture().get_image().save_png(_shot)
 			print("Field shot: ", _shot)
-			get_tree().quit()
+			Audio.quit()
 
 
 func _unhandled_input(event: InputEvent) -> void:

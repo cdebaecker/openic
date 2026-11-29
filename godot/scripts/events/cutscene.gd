@@ -117,8 +117,13 @@ static func step_toward(p: Array, tx: int, ty: int, sp: int) -> int:
 	return moved
 
 
-## f_73a34(2, x, y): view := (x, y) clamped to the map.
+## f_73a34(2, x, y): view := (x, y) clamped to the map. With the field's logic at hand its camera
+## does it, which also moves the sub layers by their scroll modes (f_73d0e), as in the original.
 func camera_to(x: int, y: int) -> void:
+	var logic = h.get("field")
+	if logic != null and logic.has_method("camera_at") and logic.map != null:
+		logic.camera_at(2, x, y)
+		return
 	var b: Rect2i = h.bounds
 	var vx := x
 	var vy := y

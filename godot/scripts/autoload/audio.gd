@@ -28,14 +28,43 @@ var _mt32 := {}
 var _msx := {}
 var device := "fm"
 var live_synth := true
+var _quitting := false
 
 
 func _ready() -> void:
+	get_tree().auto_accept_quit = false
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	add_child(_music)
 	for i in SFX_VOICES:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		_sfx.append(p)
+
+
+## Quitting. A chip-log playback that is still in the mixer when the engine unloads the chipsynth
+## extension crashes the exit now and then (about 1 exit in 25). So the players stop and drop
+## their streams, the mixer gets the time of a few buffers to let go of the playbacks, and only
+## then the tree quits. Closing the window comes here too (auto_accept_quit is off).
+func quit(code := 0) -> void:
+	if _quitting:
+		return
+	_quitting = true
+	if _fade != null and _fade.is_valid():
+		_fade.kill()
+	_music.stop()
+	_music.stream = null
+	for p in _sfx:
+		p.stop()
+		p.stream = null
+	for i in 3:
+		await get_tree().process_frame
+		OS.delay_msec(30)
+	get_tree().quit(code)
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_CLOSE_REQUEST:
+		quit()
 
 
 ## The options screen's volumes (Settings).

@@ -192,7 +192,7 @@ func _ready() -> void:
 		_busy = true
 		state.block = FileAccess.get_file_as_bytes(GameData.path("events/newgame.block"))
 		state.block.resize(GameState.BLOCK_SIZE)
-		await events.run_entry(0x10, -1, events.main_prog)
+		await events.run_script(0x10, -1, events.main_prog)
 		map = FieldMap.load_map("A00")
 		var party := []
 		for i in clampi(state.party_count(), 1, 3):
@@ -221,7 +221,7 @@ func _ready() -> void:
 				return
 			if arg.begins_with("--sweep-map="):
 				await _sweep_map(arg.trim_prefix("--sweep-map="))
-				get_tree().quit()
+				Audio.quit()
 				return
 			if arg.begins_with("--battle="):
 				# Development: a battle right after the start: --battle=MODE,ACTOR (0 = contact with actor)
@@ -848,6 +848,7 @@ func _sweep_map(id: String) -> void:
 		events.close_windows()
 		await events.on_trigger(i)
 		print("SWEEP trigger ", id, " ", i)
+		_sweep_left(id, "trigger %d" % i)
 	var acts: Array = e.get("actors", [])
 	for k in mini(acts.size(), events.n_actors - 3):
 		# talk entries only for talk actors (types 0 / 2): a chest's word is its item code
@@ -856,7 +857,15 @@ func _sweep_map(id: String) -> void:
 			events.close_windows()
 			await events.on_talk(k + 3)
 			print("SWEEP talk ", id, " ", k + 3)
+			_sweep_left(id, "talk %d" % (k + 3))
 	print("SWEEP done ", id)
+
+
+## Development (--sweep-map): what a script must not leave behind when it ends (f_7c804 closes the
+## windows and the event picture).
+func _sweep_left(id: String, what: String) -> void:
+	if not events.windows.is_empty() or events.picture_mode:
+		print("SWEEP LEFT %s %s: %d window(s), picture %s" % [id, what, events.windows.size(), str(events.picture_mode)])
 
 
 ## A command button of the panel (f_823be lamp on, f_7e16a, lamp off).
@@ -1190,4 +1199,4 @@ func _run_route(spec: String) -> void:
 	if ended:   # let the ending cutscene play for a while (the field is gone by then)
 		get_tree().create_timer(20.0, true, false, true).timeout.connect(get_tree().quit)
 	else:
-		get_tree().quit()
+		Audio.quit()

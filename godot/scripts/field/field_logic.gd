@@ -131,6 +131,16 @@ static func _s16(v: int) -> int:
 
 ## Attribute word of the vr tile at (x, y) (f_78204 + f_78274): attr[tile*2 + bit 8 of the entry].
 func attr_at(x: int, y: int) -> int:
+	# The original stores the cells column by column (cell = column * height + row) and does not
+	# check the row: one row above or below the map reads the neighbouring column's last / first
+	# cell. The bottom edge row y = 2 * height, where the party can stand, so takes the collision
+	# of the next column's top cell (f_78204 / f_78274).
+	if x >= 0 and x < map.width * 2 and (y < 0 or y >= map.height * 2):
+		var lin: int = (x >> 1) * map.height + (y >> 1)
+		if lin < 0 or lin >= map.width * map.height:
+			return 0
+		x = (lin / map.height) * 2 + (x & 1)
+		y = (lin % map.height) * 2 + (y & 1)
 	var e: int = map.tile_at(map.vr_cells, map.vr_meta, x, y)
 	if e < 0:
 		return 0

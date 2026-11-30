@@ -503,7 +503,7 @@ func _arrow_hit(win: Dictionary, rows: int, p: Vector2) -> int:
 	var x0: int = 64 + 8 * (int(win["x"]) + int(win["w"]) - 3)
 	if p.x < x0 or p.x >= x0 + 32:
 		return 0
-	var row := int((p.y - 48 - 16 * int(win["y"])) / 16)
+	var row := floori((p.y - 48 - 16 * int(win["y"])) / 16)   # (floor: the band above the window is row -1)
 	return -1 if row == 0 else (1 if row == rows - 1 else 0)
 
 

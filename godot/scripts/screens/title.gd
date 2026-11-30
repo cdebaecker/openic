@@ -238,6 +238,8 @@ func _choose(action: String) -> void:
 		"continue":
 			# as the original's start mode 0: the load menu (the field screen's, ICITY68 f_67468)
 			if UiCommands.latest_save() == "":
-				_status.text = "No saved game yet (save with the save points in the game)."
+				_status.text = GameText.pick("No saved game yet (save at the save points in the game).",
+					"セーブデータがありません（ゲーム内のセーブポイントでセーブ）",
+					"Aucune sauvegarde (sauvegardez aux points de sauvegarde du jeu).")
 			else:
 				finished.emit("field", {"load_menu": true})

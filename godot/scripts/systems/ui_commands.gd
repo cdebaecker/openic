@@ -472,8 +472,8 @@ func _speed() -> void:
 		elif ui.pressed("ui_right"):
 			step = 1
 		var p := ui.pointer()
-		var col := int((p.x - 64) / 8) - int(win["x"])
-		var r := int((p.y - 48) / 16) - int(win["y"]) - 4
+		var col := floori((p.x - 64) / 8) - int(win["x"])
+		var r := floori((p.y - 48) / 16) - int(win["y"]) - 4
 		var click := ui.clicked(MOUSE_BUTTON_LEFT)
 		if ui.pressed("cancel") or ui.clicked(MOUSE_BUTTON_RIGHT):
 			break
@@ -533,8 +533,8 @@ func _bgm() -> void:
 		await host.get_tree().process_frame
 		var d := 0
 		var p := ui.pointer()
-		var col := int((p.x - 64) / 8) - int(win["x"])
-		var row := int((p.y - 48) / 16) - int(win["y"])
+		var col := floori((p.x - 64) / 8) - int(win["x"])
+		var row := floori((p.y - 48) / 16) - int(win["y"])
 		var click := ui.clicked(MOUSE_BUTTON_LEFT)
 		if ui.pressed("ui_up") or (click and col >= 35 and row == 0):
 			d = -1

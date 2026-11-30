@@ -29,6 +29,8 @@ var _msx := {}
 var device := "fm"
 var live_synth := true
 var _quitting := false
+## Development (sweep 32): print every music request (MUSIC_LOG=1 with --story-route).
+var log_music := false
 
 
 func _ready() -> void:
@@ -179,6 +181,10 @@ func track_info(track: String) -> Dictionary:
 
 
 func play_music(track: String, fade_in := 0.0) -> void:
+	if log_music:
+		var inf := _music_info(track)
+		print("MUSIC play %s%s [%s: %s]" % [track, " (already playing)" if track == current and _music.playing else "", device,
+			str(inf["file"] if inf.get("file") != null else inf.get("chip_log", "none"))])
 	if track == current and _music.playing:
 		return
 	# a fade-out still running would turn the new track down and stop it
@@ -220,6 +226,8 @@ func _chip_stream(info: Dictionary) -> AudioStream:
 
 
 func stop_music(fade_out := 0.0) -> void:
+	if log_music:
+		print("MUSIC %s%s" % ["fade" if fade_out > 0.0 else "stop", "" if _music.playing else " (silent)"])
 	current = ""
 	if fade_out <= 0.0:
 		_music.stop()

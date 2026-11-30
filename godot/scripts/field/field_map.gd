@@ -48,6 +48,7 @@ var palette_words := PackedInt32Array()   # X68000 text palette words
 var attr_words := PackedInt32Array()      # vr_chr attribute words, 2 per tile
 var sub_attr_words := PackedInt32Array()  # sub_chr attribute words (the overlay's draw modes)
 var triggers: Array = []                  # EVT triggers {x, y, w, h, entry, dest, flags}
+var cell_memory := PackedByteArray()      # the overlay layers' cells, column by column (collision reads)
 var event: Dictionary = {}
 var info: Dictionary = {}
 
@@ -113,6 +114,15 @@ func _load(m: Dictionary) -> bool:
 		var b := c & 15
 		palette_words.append((g * 2) << 11 | (r * 2) << 6 | (b * 2) << 1 | 1)
 	attr_words = PackedInt32Array(vr_chr.get("attrWords", []))
+	# what follows the main layer's cells in the original's memory: the overlay's layers, column
+	# by column (FieldLogic.attr_at reads them at the map's right edge)
+	cell_memory = PackedByteArray()
+	for l: Array in [[sub_cells, sub_size], [sub2_cells, sub2_size]]:
+		var c: PackedByteArray = l[0]
+		var sz: Vector2i = l[1]
+		for cx in sz.x:
+			for cy in sz.y:
+				cell_memory.append(c[cy * sz.x + cx] if cy * sz.x + cx < c.size() else 0)
 	if m.get("event") != null:
 		event = GameData.json("data/" + m["event"]["json"])
 		# the EVT's trigger count (header byte 18, $A063E) is what the original walks (f_79b3a)

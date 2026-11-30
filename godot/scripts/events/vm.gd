@@ -63,7 +63,7 @@ var prog: Dictionary
 var state  # GameState
 var host
 var programs: Dictionary
-var root  # VM that builtin 4 unwinds to
+var root  # VM that builtin 4 unwinds to; null = this one (a reference to itself would never be freed)
 var ctx: Array[Context] = []
 var status := "idle"
 var steps := 0
@@ -76,7 +76,7 @@ func _init(program: Dictionary, game_state, vm_host, progs := {}, root_vm = null
 	state = game_state
 	host = vm_host
 	programs = progs
-	root = root_vm if root_vm != null else self
+	root = root_vm
 
 
 func get_r0() -> int:
@@ -114,7 +114,7 @@ func run(entry: int, r0 := -1, limit := 10000000) -> String:
 ## A VM on another program sharing this state and host (cutscene T -> map entry 4, battle hooks).
 func spawn(program := {}):
 	var p := program if not program.is_empty() else prog
-	var v = load("res://scripts/events/vm.gd").new(p, state, host, programs, root)
+	var v = load("res://scripts/events/vm.gd").new(p, state, host, programs, root if root != null else self)
 	v.nested = _cur() if not ctx.is_empty() else null
 	return v
 
@@ -520,7 +520,7 @@ func _party(a: Array[int]) -> void:
 
 ## builtin 4: unwind every run up to the dispatcher.
 func _abort() -> void:
-	for v in [self, root]:
+	for v in [self, root if root != null else self]:
 		v.ctx.clear()
 		v.status = "aborted"
 	_trace({"e": "abort"})

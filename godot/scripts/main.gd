@@ -27,6 +27,9 @@ const SCREENS := {
 	"cutscene_player_test": preload("res://scripts/dev/cutscene_player_test.gd"),
 	"hd_test": preload("res://scripts/dev/hd_test.gd"),
 	"arrivals_test": preload("res://scripts/dev/arrivals_test.gd"),
+	"fixes_test": preload("res://scripts/dev/fixes_test.gd"),
+	"field_actors_test": preload("res://scripts/dev/field_actors_test.gd"),
+	"hit_test": preload("res://scripts/dev/hit_test.gd"),
 }
 
 const TESTS := {
@@ -35,7 +38,7 @@ const TESTS := {
 	"--message-test=": "message_test", "--field-render-test=": "field_render_test",
 	"--cutscene-test=": "cutscene_test", "--disk-files=": "disk_files",
 	"--ui-fit=": "ui_fit", "--battle-fit=": "battle_fit", "--settings-test": "settings_test",
-	"--cutscene-player-test=": "cutscene_player_test", "--hd-test=": "hd_test", "--arrivals-test=": "arrivals_test",
+	"--cutscene-player-test=": "cutscene_player_test", "--hd-test=": "hd_test", "--arrivals-test=": "arrivals_test", "--fixes-test=": "fixes_test", "--field-actors-test=": "field_actors_test", "--hit-test=": "hit_test",
 }
 
 const UpscaleShader := preload("res://shaders/upscale.gdshader")
@@ -94,6 +97,14 @@ func _ready() -> void:
 		if arg.begins_with("--screen="):
 			# Development: start on a screen (title, options, ...)
 			show_screen(arg.trim_prefix("--screen="))
+			return
+		if arg.begins_with("--soak-test="):
+			# Development: a long run watching the Performance monitors (scripts/dev/soak_test.gd)
+			add_child(preload("res://scripts/dev/soak_test.gd").new())
+			return
+		if arg == "--flow-test":
+			# Development: the flows between screens (scripts/dev/flow_test.gd)
+			add_child(preload("res://scripts/dev/flow_test.gd").new())
 			return
 		if arg == "--data-sweep":
 			# Development: load every map and report what does not (scripts/dev/data_sweep.gd)

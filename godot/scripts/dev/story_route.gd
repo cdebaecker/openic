@@ -71,6 +71,16 @@ func run(steps: PackedStringArray) -> void:
 	field.auto = true
 	var speed := OS.get_environment("ROUTE_SPEED")
 	Engine.time_scale = float(speed) if speed != "" else 8.0
+	if OS.get_environment("MUSIC_LOG") != "":   # sweep 32: the music requests, and the table to read them with
+		Audio.log_music = true
+		var names := {}
+		for i: int in field._music_tables:
+			names[i] = field.music_track(str(field._music_tables[i]))
+		print("MUSIC table ", JSON.stringify(names))
+	if OS.get_environment("MUSIC_DEVICE") != "":
+		Audio.set_device(OS.get_environment("MUSIC_DEVICE"))
+	if OS.get_environment("ROUTE_SMOOTH") != "":
+		Settings.smooth_movement = true   # sweep 27: the same route with smooth movement
 	var state: GameState = field.state
 	for st in steps:
 		await _step(st)
@@ -141,6 +151,18 @@ func _step(st: String) -> void:
 		return
 	if st.begins_with("dump="):
 		_dump(st.substr(5))
+		# sweep 27 (ROUTE_QUICK=1): a quick save and a quick load at every milestone; the route
+		# must go on to the same blocks
+		if OS.get_environment("ROUTE_QUICK") != "":
+			Settings.quick_saves = true
+			var before: PackedByteArray = field.state.block.duplicate()
+			field.quick_save()
+			await field.quick_load()
+			var diff := []
+			for i in before.size():
+				if field.state.block[i] != before[i]:
+					diff.append("%d: %d -> %d" % [i, before[i], field.state.block[i]])
+			print("ROUTE quick save / load at %s: %s" % [st.substr(5), "same block" if diff.is_empty() else "BLOCK DIFFERS " + ", ".join(diff)])
 		return
 	if st == "heal":
 		load(SYSTEMS_MODEL).full_heal(state)

@@ -73,6 +73,7 @@ var _clock := 0.0
 var _busy := false
 var _music_by_source := {}
 var _music_tables := {}
+var _same_map := false           # a warp to the map the party is on ($67D4C): its music is not started again
 var _start := START
 var _new_game := false
 var _with_events := true
@@ -306,8 +307,9 @@ func _enter_map(facing: int) -> void:
 		pal.append(_x68k_color(w))
 	_set_palette(pal)
 	var music: Variant = map.info.get("music")
-	if music != null:
+	if music != null and not _same_map:
 		play_music_file(str(music["file"]))
+	_same_map = false
 	var party := []
 	var ids := state.party_ids()
 	for i in field.n:
@@ -507,6 +509,10 @@ func _process(delta: float) -> void:
 				contact = i
 		elif field.act[i].flags & 0x40:
 			Actors.respawn(field, s, i)
+	field.clamp_actors()
+	for i in range(3, events.n_actors):
+		events.sprites[i]["x"] = field.act[i].x
+		events.sprites[i]["y"] = field.act[i].y
 	events.sync_party_sprites(_view.party_sets)
 	_smooth_set(0.0)
 	render()
@@ -653,6 +659,7 @@ func _reload_from_state() -> void:
 	for i in 3:
 		state.block[GameState.OFF_MAP_ID + i] = id.unicode_at(i)
 	if map != null:
+		Audio.stop_music(FADE)   # a load is a map change (the map id is cleared first): f_7583a(1)
 		await fade(true)
 	layer.clear()
 	events.close_windows()
@@ -1019,6 +1026,13 @@ func _exit_tree() -> void:
 	Settings.in_battle = false
 
 
+func _notification(what: int) -> void:
+	# the event host and its message engine refer to each other: without this they, the map and
+	# every sprite set outlive the screen (sweep 33)
+	if what == NOTIFICATION_PREDELETE and events != null and events.engine != null:
+		events.engine.host = null
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if _waiting and (event.is_action_pressed("confirm") or event.is_action_pressed("cancel")):
 		get_viewport().set_input_as_handled()
@@ -1121,7 +1135,7 @@ func choose(win: Dictionary, n: int, width: int, sel: int) -> int:
 		var m := get_local_mouse_position()
 		if m != last_mouse:
 			last_mouse = m
-			var row := int((m.y - y0) / 16)
+			var row := floori((m.y - y0) / 16)
 			if m.x >= x0 and m.x < x0 + 8 * width and row >= 0 and row < n:
 				sel = row
 		if Input.is_action_just_pressed("ui_up"):
@@ -1180,6 +1194,11 @@ func restore_music() -> void:
 func warp_to(dest: String, dest_trigger: int, facing: int, scripts := true) -> void:
 	var from: String = map.id if map != null else ""
 	var arrival: Vector2i = field.arrival if field != null else Vector2i.ZERO
+	# another map (f_67d0e, $67DD4): the music fades out with the screen (f_7583a(1)) and the new
+	# map's starts from its beginning, the same track included ($680FA); the same map again keeps it
+	_same_map = dest == from
+	if not _same_map:
+		Audio.stop_music(FADE)
 	var tween := create_tween()
 	tween.tween_method(_set_fade, _fade, 0.0, FADE)
 	await tween.finished

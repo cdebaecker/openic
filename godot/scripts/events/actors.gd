@@ -44,6 +44,9 @@ static func new_sprite() -> Dictionary:
 
 
 ## f_75504: select the sequence of (action, dir), or the set's first action if there is none.
+## Without one the sprite takes the first action's number (+4) and keeps the direction asked for
+## (+5): seen on the maps whose enemies have no sequence for a direction, where the original's
+## record holds the facing, so the sequence is not selected again every tick.
 static func set_action(s: Dictionary, action: int, dir: int) -> void:
 	var sprite_set = s["set"]
 	if sprite_set == null:
@@ -60,7 +63,6 @@ static func set_action(s: Dictionary, action: int, dir: int) -> void:
 			break
 	if not found:
 		action = int(e["action"])
-		dir = int(e["dir"])
 	s["action"] = action
 	s["dir"] = dir
 	s["seq"] = int(e["sequence"])

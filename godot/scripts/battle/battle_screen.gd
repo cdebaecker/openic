@@ -735,6 +735,11 @@ static func _allowed_all(all: bool, allowed: int) -> bool:
 ## without bit 7 the choice is one target, without bit 6 all of them. Keys left/right cycle, up =
 ## all, down = one, confirm; mouse: the combatant's box. Returns the target word, -1 (cancel) or
 ## -2 (no candidates).
+## The mouse box of the combatant at arena tile (x, row) (f_70e18): 48 x 96 screen pixels.
+static func target_box(x: int, row: int) -> Rect2i:
+	return Rect2i(192 + 16 * x, 16 * row - 16, 48, 96)
+
+
 func _target(b: Dictionary, cands: Array, allowed: int, initial: int) -> int:
 	if cands.is_empty():
 		return -2
@@ -756,9 +761,7 @@ func _target(b: Dictionary, cands: Array, allowed: int, initial: int) -> int:
 		if p != last:
 			last = p
 			for j in cands.size():
-				var x0: int = 192 + 16 * BM.br_get(b, cands[j], BM.R.X)
-				var y0: int = 16 * BM.br_get(b, cands[j], BM.R.ROW) - 16
-				if p.x >= x0 and p.x < x0 + 48 and p.y >= y0 and p.y < y0 + 96:
+				if target_box(BM.br_get(b, cands[j], BM.R.X), BM.br_get(b, cands[j], BM.R.ROW)).has_point(Vector2i(p)):
 					k = j
 					all = false
 		if ui.pressed("ui_left"):

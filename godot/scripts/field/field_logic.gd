@@ -131,19 +131,30 @@ static func _s16(v: int) -> int:
 
 ## Attribute word of the vr tile at (x, y) (f_78204 + f_78274): attr[tile*2 + bit 8 of the entry].
 func attr_at(x: int, y: int) -> int:
-	# The original stores the cells column by column (cell = column * height + row) and does not
-	# check the row: one row above or below the map reads the neighbouring column's last / first
-	# cell. The bottom edge row y = 2 * height, where the party can stand, so takes the collision
-	# of the next column's top cell (f_78204 / f_78274).
-	if x >= 0 and x < map.width * 2 and (y < 0 or y >= map.height * 2):
-		var lin: int = (x >> 1) * map.height + (y >> 1)
-		if lin < 0 or lin >= map.width * map.height:
-			return 0
-		x = (lin / map.height) * 2 + (x & 1)
-		y = (lin % map.height) * 2 + (y & 1)
-	var e: int = map.tile_at(map.vr_cells, map.vr_meta, x, y)
-	if e < 0:
+	# The original stores the cells column by column (cell = column * height + row) and checks
+	# neither the row nor the column: one row above or below the map reads the neighbouring
+	# column's last / first cell (the bottom edge row y = 2 * height, where the party can stand,
+	# takes the collision of the next column's top cell), and a column past the right edge reads
+	# what follows the main layer's cells in memory, the overlay's layers (FieldMap.cell_memory;
+	# f_78204 / f_78274). Left of the map it reads what is before the map's buffer: not modelled.
+	if x < 0:
 		return 0
+	var lin: int = (x >> 1) * map.height + (y >> 1)
+	var n: int = map.width * map.height
+	# (the layers' cells have the first $4C00 bytes of the map's buffer, cleared at each load:
+	# past the last layer the cell is 0, whose first metatile often blocks)
+	if lin < 0 or lin >= 0x4c00:
+		return 0
+	# (the main layer's cells are read live: scripts and map animations change them)
+	var cell := 0
+	if lin < n:
+		cell = map.vr_cells[(lin % map.height) * map.width + lin / map.height]
+	elif lin - n < map.cell_memory.size():
+		cell = map.cell_memory[lin - n]
+	var mi: int = cell * 4 + (x & 1) + (y & 1) * 2
+	if mi >= map.vr_meta.size():
+		return 0
+	var e: int = map.vr_meta[mi]
 	var i := (e & 255) * 2 + ((e >> 8) & 1)
 	return map.attr_words[i] if i < map.attr_words.size() else 0
 
@@ -330,6 +341,22 @@ func _conveyor(a: int, flag: int) -> int:  # f_76440
 			return 0
 		return 1
 	return 0
+
+
+## f_75a9e's clamp for the map actors, after they moved (the field tick's step 9: the original
+## clamps once, after the actors' own movement; tick() clamps before it): an actor that stepped
+## off the map's top or left edge is back on it before anything is drawn or tested.
+func clamp_actors() -> void:
+	var w2: int = map.width * 2
+	var h2: int = map.height * 2
+	for i in range(3, 32):
+		var r := act[i]
+		r.x = maxi(r.x, 0)
+		r.y = maxi(r.y, 0)
+		if r.x > w2 - r.w:
+			r.x = w2 - r.w
+		if r.y > h2:
+			r.y = h2
 
 
 # --- triggers (f_79b3a, f_79d4c) ----------------------------------------------------------------

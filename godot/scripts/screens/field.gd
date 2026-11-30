@@ -1230,20 +1230,24 @@ func _place(ti: int, f: int, arrival: Vector2i) -> void:
 
 
 func _place_arrival(triggers: Array, ti: int, f: int, arrival: Vector2i) -> void:
-	var tiles := arrival_party(triggers, ti, f, arrival, field.n)
+	var widths: Array = []
+	for k in field.n:
+		widths.append(field.act[k].w)
+	var tiles := arrival_party(triggers, ti, f, arrival, widths)
 	_place_party(tiles[0], f)
 	for k in field.n:
 		field.act[k].x = tiles[k].x
 		field.act[k].y = tiles[k].y
 
 
-## f_7a100: the tiles of the `n` party members after arriving by trigger `ti`: in line behind the
-## leader (arrival_lead), a coordinate that would be negative being 0 ($7A44E).
-static func arrival_party(triggers: Array, ti: int, f: int, arrival: Vector2i, n: int) -> Array:
-	var lead := arrival_lead(triggers, ti, f, arrival)
+## f_7a100: the tiles of the party members (their widths in `widths`, actor +15) after arriving
+## by trigger `ti`: in line behind the leader, each limited by its own width when facing up or
+## down (a 3-wide third member stands one tile further left at the trigger's far end), a
+## coordinate that would be negative being 0 ($7A44E).
+static func arrival_party(triggers: Array, ti: int, f: int, arrival: Vector2i, widths: Array) -> Array:
 	var out: Array = []
-	for k in n:
-		var p: Vector2i = lead + BEHIND[f] * k
+	for k in widths.size():
+		var p: Vector2i = arrival_lead(triggers, ti, f, arrival, int(widths[k])) + BEHIND[f] * k
 		out.append(Vector2i(maxi(p.x, 0), maxi(p.y, 0)))
 	return out
 

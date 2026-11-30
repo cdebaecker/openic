@@ -33,7 +33,7 @@ func _ready() -> void:
 		for c: Array in m["cases"]:
 			cases += 1
 			var f := int(c[1])
-			var tiles: Array = Field.arrival_party(map.triggers, int(c[0]), f, Vector2i(int(c[2]), int(c[3])), 3)
+			var tiles: Array = Field.arrival_party(map.triggers, int(c[0]), f, Vector2i(int(c[2]), int(c[3])), m.get("widths", [2, 2, 2]))
 			var lead: Vector2i = tiles[0]
 			var ok := true
 			for k in 3:

@@ -319,6 +319,10 @@ func step(bytes: PackedByteArray, at: int) -> Dictionary:
 		if busy or pass_no == 0:
 			if not h.picture_mode:
 				await h.frame(wait)
+			# $794A2: a frame where something moved finds the music stopped (after an event
+			# battle, a fade): the field's song starts again
+			if busy and not music:
+				h.music_keep_alive()
 			if pass_no == 0:
 				if music:
 					music = false

@@ -89,7 +89,7 @@ var _lamp := -1
 var _left_was := false
 var _block_file := ""
 var _reload_pending := false
-var _music_index := -1
+var _field_music := ""          # the field song in the driver's buffer: the last one a map or a script loaded
 var _battle = null              # the battle shown, or null
 
 
@@ -651,7 +651,10 @@ func _boot_load_menu() -> void:
 ## After a load (save menu, Quick, Continue): the field loop loads the map named by the run-time
 ## next map in mode 2 (docs/events.md section 5): the party from the actor records at block +$35E,
 ## the map's load (+2) and always (+4) entries.
-func _reload_from_state() -> void:
+## exact (the port's quick load): each member also gets back its own facing and its layer. The
+## original's load gives everyone the leader's facing and the lower layer, which is right at its
+## save points; a quick save can be made on a bridge.
+func _reload_from_state(exact := false) -> void:
 	_reload_pending = false
 	var id: String = state.rt.get("next_map", "")
 	if id == "" or FieldMap.map_ids().find(id) < 0:
@@ -679,6 +682,17 @@ func _reload_from_state() -> void:
 	state.rt["last_trigger"] = -1
 	state.rt["pending_trigger"] = -1
 	_enter_map(int(party[0]["facing"]))
+	if exact:
+		for i in party.size():
+			var o := GameState.OFF_PARTY_POS + 20 * i
+			var a = field.act[i]
+			a.layer = state.block[o + 5] & 1
+			a.facing = state.block[o + 4] & 3
+			var s: Dictionary = events.sprites[i]
+			s["layer"] = a.layer
+			if s.get("set") != null and int(s["dir"]) != a.facing:
+				Actors.set_action(s, int(s["action"]), a.facing)
+		render()
 	await fade(false)
 	await events.on_map_loaded(true)
 	await _after_script()
@@ -744,7 +758,9 @@ func leave_battle() -> void:
 
 
 ## Music by its source file (e.g. GROUP00/000046.DAT).
-func play_music_file(file: String) -> void:
+func play_music_file(file: String, remember := true) -> void:
+	if remember:
+		_field_music = file
 	var track := music_track(file)
 	if track != "":
 		Audio.play_music(track)
@@ -799,7 +815,7 @@ func quick_load() -> void:
 		return
 	_busy = true
 	commands.sys.load_file(state, FileAccess.get_file_as_bytes(UiCommands.QUICK_FILE), {})
-	await _reload_from_state()
+	await _reload_from_state(true)
 	_busy = false
 	_show_notice("Quick loaded", "クイックロードしました", "Chargement rapide effectué")
 
@@ -1176,16 +1192,25 @@ func scripted_choice_pending() -> bool:
 
 ## Music by ICITY.FIL table 7 index (builtin 15, cutscene B).
 func play_music_index(i: int, remember := true) -> void:
-	if remember:
-		_music_index = i
-	play_music_file(_music_tables.get(i, ""))
+	play_music_file(_music_tables.get(i, ""), remember)
 
 
 ## The field's music again after the BGM menu ($A06EC).
 func restore_music() -> void:
-	if _music_index >= 0:
-		play_music_index(_music_index)
+	# $6675C: the music stops and the map's own track (header byte $A0A0F) is loaded again
+	var music: Variant = map.info.get("music") if map != null else null
+	if music != null:
+		play_music_file(str(music["file"]))
 	else:
+		Audio.stop_music(0.5)
+
+
+## The field's music again after a battle (f_6b3c4, $6B49C): the song that was playing before it,
+## the last one a map load or a script loaded, from its beginning.
+func resume_field_music(or_stop := true) -> void:
+	if _field_music != "":
+		play_music_file(_field_music)
+	elif or_stop:
 		Audio.stop_music(0.5)
 
 

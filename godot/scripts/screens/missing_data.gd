@@ -16,6 +16,7 @@ window.icGodotChunk(btoa(s),o+b.length,f.size);}window.icGodotDone();};i.click()
 
 var _label: Label
 var _file: FileAccess
+var _kept := true
 var _cb_chunk: JavaScriptObject
 var _cb_done: JavaScriptObject
 var _disks := {}
@@ -44,7 +45,8 @@ func _ready() -> void:
 	if OS.has_feature("web"):
 		l.text = ("Game data not found.\n\nBuild gamedata.zip from the original disk images with\n"
 			+ "    node tools/export/build.mjs --zip\n\nthen press Enter (or click) to choose it. "
-			+ "It is kept in this browser's storage for the next visits.")
+			+ "It is kept in this browser's storage for the next visits when it is under 120 MB; "
+			+ "a larger one (with the MT-32 music) is asked for again at each visit.")
 
 
 func _intro() -> void:
@@ -197,7 +199,7 @@ func _exit_tree() -> void:
 
 ## Web: a file picker; the chosen zip is written to user://gamedata.zip (IndexedDB), then mounted.
 func _pick_web() -> void:
-	_file = FileAccess.open("user://gamedata.zip", FileAccess.WRITE)
+	_file = null
 	_cb_chunk = JavaScriptBridge.create_callback(_on_chunk)
 	_cb_done = JavaScriptBridge.create_callback(_on_done)
 	var window := JavaScriptBridge.get_interface("window")
@@ -207,6 +209,13 @@ func _pick_web() -> void:
 
 
 func _on_chunk(args: Array) -> void:
+	if _file == null:
+		# kept in the browser's storage (user://, IndexedDB) when it fits; else in memory only
+		var stored: bool = int(args[2]) <= GameData.WEB_STORED_MAX
+		if not stored and FileAccess.file_exists("user://gamedata.zip"):
+			DirAccess.remove_absolute("user://gamedata.zip")
+		_kept = stored
+		_file = FileAccess.open("user://gamedata.zip" if stored else GameData.WEB_TEMP_ZIP, FileAccess.WRITE)
 	_file.store_buffer(Marshalls.base64_to_raw(str(args[0])))
 	_label.text = "Reading gamedata.zip: %d / %d MB" % [int(args[1]) >> 20, int(args[2]) >> 20]
 

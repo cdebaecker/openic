@@ -98,6 +98,10 @@ func _ready() -> void:
 			# Development: start on a screen (title, options, ...)
 			show_screen(arg.trim_prefix("--screen="))
 			return
+		if arg.begins_with("--quick-test="):
+			# Development: quick save and load at every step of a walk (scripts/dev/quick_test.gd)
+			add_child(preload("res://scripts/dev/quick_test.gd").new())
+			return
 		if arg.begins_with("--soak-test="):
 			# Development: a long run watching the Performance monitors (scripts/dev/soak_test.gd)
 			add_child(preload("res://scripts/dev/soak_test.gd").new())

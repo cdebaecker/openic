@@ -136,10 +136,14 @@ func attr_at(x: int, y: int) -> int:
 	# column's last / first cell (the bottom edge row y = 2 * height, where the party can stand,
 	# takes the collision of the next column's top cell), and a column past the right edge reads
 	# what follows the main layer's cells in memory, the overlay's layers (FieldMap.cell_memory;
-	# f_78204 / f_78274). Left of the map it reads what is before the map's buffer: not modelled.
-	if x < 0:
+	# f_78204 / f_78274). The index is a 16-bit word: left of the map (x = -1, -2) it is
+	# $7FFF * height + row, the last `height` bytes of the buffer's first or second 32 KB. For an
+	# even height under 140 those are zeros: cell 0. (Odd heights read a table of the map's
+	# buffer there, taller maps other data: not modelled, 0.)
+	var left := x < 0
+	if left and ((map.height & 1) or map.height >= 140):
 		return 0
-	var lin: int = (x >> 1) * map.height + (y >> 1)
+	var lin: int = 0 if left else (x >> 1) * map.height + (y >> 1)
 	var n: int = map.width * map.height
 	# (the layers' cells have the first $4C00 bytes of the map's buffer, cleared at each load:
 	# past the last layer the cell is 0, whose first metatile often blocks)
@@ -147,7 +151,9 @@ func attr_at(x: int, y: int) -> int:
 		return 0
 	# (the main layer's cells are read live: scripts and map animations change them)
 	var cell := 0
-	if lin < n:
+	if left:
+		cell = 0
+	elif lin < n:
 		cell = map.vr_cells[(lin % map.height) * map.width + lin / map.height]
 	elif lin - n < map.cell_memory.size():
 		cell = map.cell_memory[lin - n]

@@ -657,6 +657,11 @@ func music_fade_out(_n: int) -> void:
 
 
 
+func music_keep_alive() -> void:
+	if not Audio.music_playing():
+		screen.resume_field_music(false)
+
+
 func music_start() -> void:
 	screen.play_music_index(_next_music)
 

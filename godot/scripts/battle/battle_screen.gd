@@ -118,7 +118,9 @@ func run(mode: int, actor: int) -> String:
 			field.request_reload()
 		else:
 			field.leave_to_title()
-	field.restore_music()
+	# an event battle ($A1A98) leaves the music stopped: the script or its next cutscene starts it
+	if not (mode == 2 and result == "victory"):
+		field.resume_field_music()
 	await field.fade(false)
 	return result
 
@@ -1044,4 +1046,4 @@ func _play_battle_music() -> void:
 	var m: Dictionary = GameData.json("battle/music.json") if GameData.exists("battle/music.json") else {}
 	var per_map: Dictionary = m.get("battleMusic", {})
 	if per_map.has(field.map.id):
-		field.play_music_file(str(per_map[field.map.id].get("file", "")))
+		field.play_music_file(str(per_map[field.map.id].get("file", "")), false)

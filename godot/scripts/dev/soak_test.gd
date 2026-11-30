@@ -5,7 +5,8 @@ extends Node
 ## One loop: title -> options -> title; the opening for a while, cancelled into a new game;
 ## every block of the folder loaded on the field and walked for a while; a won battle; the
 ## ending for a while, cancelled. After every loop a line with the Performance monitors (static
-## memory, objects, nodes, orphan nodes, resources) and the longest frame of the loop (wall
+## memory, objects, nodes, orphan nodes, resources; texture and video memory when run with a
+## window) and the longest frame of the loop (wall
 ## time); tools/sweep/soak.py fits a line to each column from the second loop on.
 ## Works on its own settings file; the player's saves are not written.
 
@@ -32,15 +33,16 @@ func _ready() -> void:
 		if f.ends_with(".block"):
 			blocks.append(dir.path_join(f))
 	blocks.sort()
-	print("SOAK loop,frames,static_kb,objects,nodes,orphans,resources,worst_ms")
+	print("SOAK loop,frames,static_kb,objects,nodes,orphans,resources,worst_ms,texture_kb,video_kb")
 	for i in loops:
 		_worst = 0.0
 		await _loop(blocks, battle)
-		print("SOAK %d,%d,%d,%d,%d,%d,%d,%.1f" % [i, Engine.get_process_frames(),
+		print("SOAK %d,%d,%d,%d,%d,%d,%d,%.1f,%d,%d" % [i, Engine.get_process_frames(),
 			int(Performance.get_monitor(Performance.MEMORY_STATIC) / 1024),
 			int(Performance.get_monitor(Performance.OBJECT_COUNT)), int(Performance.get_monitor(Performance.OBJECT_NODE_COUNT)),
 			int(Performance.get_monitor(Performance.OBJECT_ORPHAN_NODE_COUNT)), int(Performance.get_monitor(Performance.OBJECT_RESOURCE_COUNT)),
-			_worst])
+			_worst, int(Performance.get_monitor(Performance.RENDER_TEXTURE_MEM_USED) / 1024),
+			int(Performance.get_monitor(Performance.RENDER_VIDEO_MEM_USED) / 1024)])
 	DirAccess.remove_absolute(Settings.path)
 	Audio.quit(0)
 

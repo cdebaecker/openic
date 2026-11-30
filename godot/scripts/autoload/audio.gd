@@ -225,6 +225,11 @@ func _chip_stream(info: Dictionary) -> AudioStream:
 	return s if s.call("is_valid") else null
 
 
+## False once the music has stopped (a fade-out still running counts as playing).
+func music_playing() -> bool:
+	return _music.playing
+
+
 func stop_music(fade_out := 0.0) -> void:
 	if log_music:
 		print("MUSIC %s%s" % ["fade" if fade_out > 0.0 else "stop", "" if _music.playing else " (silent)"])

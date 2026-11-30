@@ -20,6 +20,14 @@ var _texture_cache := {}
 var _audio_cache := {}
 
 
+## Web: a zip too large for the browser's storage is kept in memory for the visit only.
+const WEB_TEMP_ZIP := "/tmp/gamedata.zip"
+## Chromium refuses to store one file above about 127 MB, and then stores nothing of user://
+## (no saves, no settings): a larger zip (the data with the MT-32 music is about 180 MB) must
+## not be written there.
+const WEB_STORED_MAX := 120 << 20
+
+
 func _ready() -> void:
 	locate()
 
@@ -36,6 +44,8 @@ func locate() -> bool:
 	candidates.append(exe_dir.path_join("gamedata.zip"))
 	candidates.append("user://gamedata")
 	candidates.append("user://gamedata.zip")
+	if OS.has_feature("web"):
+		candidates.append(WEB_TEMP_ZIP)
 	candidates.append("res://gamedata")
 	for c in candidates:
 		var dir := c

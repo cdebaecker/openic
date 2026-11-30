@@ -164,6 +164,13 @@ func _step(st: String) -> void:
 					diff.append("%d: %d -> %d" % [i, before[i], field.state.block[i]])
 			print("ROUTE quick save / load at %s: %s" % [st.substr(5), "same block" if diff.is_empty() else "BLOCK DIFFERS " + ", ".join(diff)])
 		return
+	if st == "actors":   # the 32 actor records, as tools/route/emu_route.mjs prints them
+		var r := PackedStringArray()
+		for i in 32:
+			var a = field.field.act[i]
+			r.append("%d/%d/%d/%d" % [a.x, a.y, a.facing, a.flags])
+		print("ROUTE ACTORS ", " ".join(r))
+		return
 	if st == "heal":
 		load(SYSTEMS_MODEL).full_heal(state)
 		return

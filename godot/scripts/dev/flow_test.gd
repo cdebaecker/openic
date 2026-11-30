@@ -38,11 +38,33 @@ func _frames(n: int) -> void:
 		await get_tree().process_frame
 
 
+## FLOW_DEVICE=key | pad | axis (sweep 30): the action's own key, pad button or stick direction
+## is sent instead of the action, so the whole flow is driven through the bindings.
 func _press(action: String) -> void:
+	var device := OS.get_environment("FLOW_DEVICE")
 	for pressed: bool in [true, false]:
-		var ev := InputEventAction.new()
-		ev.action = action
-		ev.pressed = pressed
+		var ev: InputEvent
+		if device == "key":
+			var k := InputEventKey.new()
+			k.physical_keycode = int(Settings.keys[action])
+			k.keycode = k.physical_keycode
+			k.pressed = pressed
+			ev = k
+		elif device == "pad" or (device == "axis" and not Settings.EXTRA_AXES.has(action)):
+			var j := InputEventJoypadButton.new()
+			j.button_index = int(Settings.buttons[action])
+			j.pressed = pressed
+			ev = j
+		elif device == "axis":
+			var m := InputEventJoypadMotion.new()
+			m.axis = Settings.EXTRA_AXES[action][0]
+			m.axis_value = Settings.EXTRA_AXES[action][1] if pressed else 0.0
+			ev = m
+		else:
+			var e := InputEventAction.new()
+			e.action = action
+			e.pressed = pressed
+			ev = e
 		Input.parse_input_event(ev)
 		await _frames(2)
 
@@ -62,7 +84,14 @@ func _title_pick(action: String) -> void:
 	var t: Node = _main._screen
 	for i in t._items.size():
 		if t._items[i][2] == action:
-			t._select(i)
+			if OS.get_environment("FLOW_DEVICE") != "":
+				var n := 0
+				while t._selected != i and n < 2 * t._items.size():   # the list walked with the device
+					await _press("ui_down")
+					n += 1
+				_check(t._selected == i, "title: item %s not reached with ui_down" % action)
+			else:
+				t._select(i)
 			await _frames(1)
 			await _press("confirm")
 			return

@@ -70,6 +70,9 @@ class Host:
 	func music_fade_out(n: int) -> void:
 		log.append("musicFadeOut %d" % n)
 
+	func music_keep_alive() -> void:
+		pass
+
 	func music_start() -> void:
 		log.append("musicStart")
 

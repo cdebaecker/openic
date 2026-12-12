@@ -87,7 +87,9 @@ func _check(dir: String, scenario: String, diff_dir: String) -> Array:
 	var recorded := PackedByteArray()
 	for fi in flips.size():
 		var fl: Dictionary = flips[fi]
-		if fi > 0:   # the tables were read in the redraw of the first flip, after its tick
+		# the tables were read in the redraw of the first flip, after its tick; a redraw around a
+		# message (noAnim: $9EEDA = 1) does not tick
+		if fi > 0 and not fl.get("noAnim", 0):
 			map.tick_tiles()
 		if fl.has("remapB64"):
 			recorded = Marshalls.base64_to_raw(fl["remapB64"])
@@ -98,6 +100,8 @@ func _check(dir: String, scenario: String, diff_dir: String) -> Array:
 			if (map.remap[0] + map.remap[1]).slice(0, drawn) != recorded.slice(0, drawn):
 				_anim_mismatch += 1
 				anim_bad += 1
+				if OS.has_environment("FIELD_ANIM_DEBUG"):
+					print("anim differs at flip %d (frame %s)" % [fi, str(fl.get("frame", "?"))])
 			remaps.append(recorded if drawn == 512 else recorded.slice(0, 256) + map.remap[1])
 		else:
 			remaps.append(map.remap[0] + map.remap[1])

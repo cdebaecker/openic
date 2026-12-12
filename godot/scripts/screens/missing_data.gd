@@ -43,10 +43,18 @@ func _ready() -> void:
 	add_child(l)
 	_intro()
 	if OS.has_feature("web"):
-		l.text = ("Game data not found.\n\nBuild gamedata.zip from the original disk images with\n"
+		l.text = GameText.pick("Game data not found.\n\nBuild gamedata.zip from the original disk images with\n"
 			+ "    node tools/export/build.mjs --zip\n\nthen press Enter (or click) to choose it. "
 			+ "It is kept in this browser's storage for the next visits when it is under 120 MB; "
-			+ "a larger one (with the MT-32 music) is asked for again at each visit.")
+			+ "a larger one (with the MT-32 music) is asked for again at each visit.",
+			"ゲームデータがありません。\n\n元のディスクイメージから次のコマンドで gamedata.zip を作成し、\n"
+			+ "    node tools/export/build.mjs --zip\n\nEnter（またはクリック）で選んでください。"
+			+ "120 MB以下ならこのブラウザに保存され、次回からは不要です。"
+			+ "それより大きいもの（MT-32の音楽入り）は毎回選び直す必要があります。",
+			"Données du jeu introuvables.\n\nConstruisez gamedata.zip à partir des images disque originales avec\n"
+			+ "    node tools/export/build.mjs --zip\n\npuis appuyez sur Entrée (ou cliquez) pour le choisir. "
+			+ "Il est gardé dans le stockage de ce navigateur pour les visites suivantes s'il fait moins de 120 Mo ; "
+			+ "un fichier plus gros (avec la musique MT-32) est redemandé à chaque visite.")
 
 
 func _intro() -> void:
@@ -217,7 +225,8 @@ func _on_chunk(args: Array) -> void:
 		_kept = stored
 		_file = FileAccess.open("user://gamedata.zip" if stored else GameData.WEB_TEMP_ZIP, FileAccess.WRITE)
 	_file.store_buffer(Marshalls.base64_to_raw(str(args[0])))
-	_label.text = "Reading gamedata.zip: %d / %d MB" % [int(args[1]) >> 20, int(args[2]) >> 20]
+	_label.text = GameText.pick("Reading gamedata.zip: %d / %d MB", "gamedata.zip を読み込んでいます：%d / %d MB",
+		"Lecture de gamedata.zip : %d / %d Mo") % [int(args[1]) >> 20, int(args[2]) >> 20]
 
 
 func _on_done(_args: Array) -> void:
@@ -226,4 +235,6 @@ func _on_done(_args: Array) -> void:
 	if GameData.locate():
 		finished.emit("title", {})
 	else:
-		_label.text = "That zip does not contain the game data (gamedata/manifest.json). Press Enter to try again."
+		_label.text = GameText.pick("That zip does not contain the game data (gamedata/manifest.json). Press Enter to try again.",
+			"このzipにはゲームデータ（gamedata/manifest.json）が入っていません。Enterでもう一度選んでください。",
+			"Ce zip ne contient pas les données du jeu (gamedata/manifest.json). Appuyez sur Entrée pour réessayer.")

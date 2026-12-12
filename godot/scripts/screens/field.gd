@@ -237,6 +237,10 @@ func _ready() -> void:
 						auto = true   # (the reload may talk: clicks are answered)
 						state.rt["backup"] = FileAccess.get_file_as_bytes(a2.trim_prefix("--restore-block="))
 						state.rt["checkpoint"] = 1
+						for a3 in OS.get_cmdline_user_args():
+							# --arrival-facing=<n>: $9EEE8 when the original restored (the facing the party last arrived with)
+							if a3.begins_with("--arrival-facing="):
+								state.rt["facing"] = a3.trim_prefix("--arrival-facing=").to_int()
 						commands.sys.restore_checkpoint(state)
 						_busy = true
 						await _reload_from_state()
@@ -486,6 +490,7 @@ func _process(delta: float) -> void:
 	if _clock < tick:
 		return
 	_clock = fmod(_clock, tick)
+	_music_keep_alive()
 	var m: Dictionary = _mouse()
 	var left := (int(m["buttons"]) & 1) != 0
 	var pressed := left and not _left_was
@@ -612,6 +617,7 @@ func _start_from_block(bytes: PackedByteArray) -> void:
 		commands.sys.load_file(state, state.block.duplicate(), {})
 	else:
 		state.rt["next_map"] = state.map_id()
+		state.rt["facing"] = state.block[GameState.OFF_PARTY_POS + 4]
 	await _reload_from_state()
 	_busy = false
 
@@ -681,7 +687,10 @@ func _reload_from_state(exact := false) -> void:
 	field.camera(1)
 	state.rt["last_trigger"] = -1
 	state.rt["pending_trigger"] = -1
-	_enter_map(int(party[0]["facing"]))
+	# the party faces $9EEE8 (f_67d0e via f_663ca mode 2): a slot load sets it from the file
+	# (f_6703e: the leader's facing, SYS.load_file), a checkpoint restore does not (f_67348: a
+	# defeat, SYSTEM > Load > Quick), so the party faces as it last arrived on a map
+	_enter_map(int(state.rt.get("facing", party[0]["facing"])) & 3)
 	if exact:
 		for i in party.size():
 			var o := GameState.OFF_PARTY_POS + 20 * i
@@ -1195,6 +1204,21 @@ func play_music_index(i: int, remember := true) -> void:
 	play_music_file(_music_tables.get(i, ""), remember)
 
 
+## Every field tick ($665D8, f_663ca's loop): with no music playing, the field song (the last one a
+## map load or a script loaded) starts again from its beginning: after an event battle, a song
+## that does not loop, a script that stopped the music. A track that cannot play (none on this
+## device) is not tried again until the field song changes.
+var _keep_alive_failed := ""
+func _music_keep_alive() -> void:
+	if Audio.music_playing() or _field_music == "" or _field_music == _keep_alive_failed:
+		return
+	if Audio.log_music:
+		print("MUSIC keep-alive (field loop)")
+	play_music_file(_field_music, false)
+	if not Audio.music_playing():
+		_keep_alive_failed = _field_music
+
+
 ## The field's music again after the BGM menu ($A06EC).
 func restore_music() -> void:
 	# $6675C: the music stops and the map's own track (header byte $A0A0F) is loaded again
@@ -1247,6 +1271,7 @@ func warp_to(dest: String, dest_trigger: int, facing: int, scripts := true) -> v
 				dest_trigger = i
 				break
 	_place_arrival(m.triggers, dest_trigger, facing & 3, arrival)
+	state.rt["facing"] = facing & 3   # $9EEE8 (a door sets it as a script warp does)
 	field.last_trigger = dest_trigger
 	state.rt["last_trigger"] = dest_trigger
 	field.pending = -1

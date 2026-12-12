@@ -254,7 +254,7 @@ func step(bytes: PackedByteArray, at: int) -> Dictionary:
 					await h.close_picture()
 			"B":
 				music = true
-				h.music_fade_out(int(c["n"]) + 1)
+				await h.music_fade_out(int(c["n"]) + 1)
 			"f":
 				sound = int(c["n"]) + 1
 			"w":

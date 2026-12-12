@@ -118,8 +118,11 @@ func run(mode: int, actor: int) -> String:
 			field.request_reload()
 		else:
 			field.leave_to_title()
-	# an event battle ($A1A98) leaves the music stopped: the script or its next cutscene starts it
-	if not (mode == 2 and result == "victory"):
+	# an event battle ($A1A98) leaves the music stopped: the script, its next cutscene or the next
+	# field tick starts it; a defeat fades it (f_6b87c) and the reloaded map starts its own track
+	if result == "defeat":
+		Audio.stop_music(field.FADE)
+	elif not (mode == 2 and result == "victory"):
 		field.resume_field_music()
 	await field.fade(false)
 	return result

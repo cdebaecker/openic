@@ -10,6 +10,11 @@ extends Node
 ## with live_synth off, from the rendered files.
 
 const SFX_VOICES := 4
+## The original's music fade before another track: the driver's fade_out($55), waited for until
+## the song has stopped (104 to 230 frames of 55 Hz along the story route, by the song's volume):
+## script music changes, map changes, battle starts and ends. The port fades over this time and,
+## at a map change or a battle, does not hold the screen for it (owner's choice, 2026-12-12).
+const DRIVER_FADE := 3.0
 
 var current := ""
 var music_volume_db := 0.0:
@@ -21,6 +26,10 @@ var sfx_volume_db := 0.0
 
 var _music := AudioStreamPlayer.new()
 var _fade: Tween = null      # the music volume fade running, if any
+var _fading_out := false     # _fade is a fade-out that stops the music
+## what was asked for during a fade-out, done in order when it ends: ["play", track, fade_in] or
+## ["fade", seconds] (the original waits for each fade before its next driver call)
+var _queue: Array = []
 var _sfx: Array[AudioStreamPlayer] = []
 var _next_sfx := 0
 var _index := {}
@@ -181,16 +190,23 @@ func track_info(track: String) -> Dictionary:
 
 
 func play_music(track: String, fade_in := 0.0) -> void:
+	# during a fade-out the new track waits for its end, as the original waits for the driver
+	# before it starts the next song (logged when it starts)
+	if _fading():
+		if log_music:
+			print("MUSIC queued play %s" % track)
+		_queue.append(["play", track, fade_in])
+		return
 	if log_music:
 		var inf := _music_info(track)
 		print("MUSIC play %s%s [%s: %s]" % [track, " (already playing)" if track == current and _music.playing else "", device,
 			str(inf["file"] if inf.get("file") != null else inf.get("chip_log", "none"))])
 	if track == current and _music.playing:
 		return
-	# a fade-out still running would turn the new track down and stop it
 	if _fade != null and _fade.is_valid():
 		_fade.kill()
 	_fade = null
+	_fading_out = false
 	var info := _music_info(track)
 	if info.is_empty():
 		push_warning("Audio: unknown track %s" % track)
@@ -231,17 +247,49 @@ func music_playing() -> bool:
 
 
 func stop_music(fade_out := 0.0) -> void:
+	if fade_out > 0.0 and _fading() and not _queue.is_empty():
+		# a track is waiting for the running fade: it starts, then this fade follows
+		if log_music:
+			print("MUSIC queued fade")
+		_queue.append(["fade", fade_out])
+		return
 	if log_music:
 		print("MUSIC %s%s" % ["fade" if fade_out > 0.0 else "stop", "" if _music.playing else " (silent)"])
 	current = ""
-	if fade_out <= 0.0:
+	# nothing playing: the driver reports it stopped at once, nothing to wait for
+	if fade_out <= 0.0 or not _music.playing:
+		if fade_out <= 0.0:
+			_queue.clear()   # a hard stop (m_stop) drops what waited
+		if _fade != null and _fade.is_valid():
+			_fade.kill()
+		_fade = null
+		_fading_out = false
 		_music.stop()
 		return
+	if _fading():
+		return   # already fading out: the first fade's end stands
 	if _fade != null and _fade.is_valid():
 		_fade.kill()
+	_fading_out = true
 	_fade = create_tween()
 	_fade.tween_property(_music, "volume_db", -40.0, fade_out)
-	_fade.tween_callback(_music.stop)
+	_fade.tween_callback(_faded)
+
+
+func _fading() -> bool:
+	return _fading_out and _fade != null and _fade.is_valid()
+
+
+## The fade-out ended: the music stops, then what was asked for meanwhile, up to the next fade.
+func _faded() -> void:
+	_fading_out = false
+	_music.stop()
+	while not _queue.is_empty() and not _fading():
+		var a: Array = _queue.pop_front()
+		if a[0] == "play":
+			play_music(a[1], a[2])
+		else:
+			stop_music(a[1])
 
 
 func play_sfx(track: String) -> void:

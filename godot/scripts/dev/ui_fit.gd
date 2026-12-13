@@ -237,6 +237,16 @@ func _ready() -> void:
 		codes.append(0x200 + c)
 	for c in range(1, n_a):
 		codes.append(0x300 + c)
+	# equipped: the weapons and armour the game has (an empty slot of the table, never obtainable,
+	# has a type byte past the type names: the personal data would show a shop's name)
+	var wv: Array[int] = []
+	var av: Array[int] = []
+	for c in range(1, n_w):
+		if tables["weapons"][c].get("name") != null:
+			wv.append(c)
+	for c in range(1, n_a):
+		if tables["armour"][c].get("name") != null:
+			av.append(c)
 	var parties := [[0, 1, 2], [3, 4, 5], [6, 7, 0]]
 	var rounds := maxi(ceili(codes.size() / 48.0), maxi(n_w, n_a))
 	for round in rounds:
@@ -256,9 +266,9 @@ func _ready() -> void:
 		for c in 8:
 			var o := GameState.OFF_CHARS + 40 * c
 			b[o + 3] = 99
-			b[o + 23] = (round + c) % n_w
+			b[o + 23] = wv[(round + c) % wv.size()]
 			for a in 4:
-				b[o + 24 + a] = (round + c + a) % n_a
+				b[o + 24 + a] = av[(round + c + a) % av.size()]
 		_state_scenes(b, "state %d" % round)
 
 	var s0 := UiScreens.new(GameState.new(base), SYS)

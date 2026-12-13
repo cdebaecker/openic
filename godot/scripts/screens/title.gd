@@ -198,7 +198,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		_select((_selected + _items.size() - 1) % _items.size())
 	elif event.is_action_pressed("cancel") and _items == MODE_ITEMS:
 		_show_items(_main, 1 if _pending == "opening" else 2)
-	elif event is InputEventKey and event.pressed and event.keycode == KEY_L:
+	elif event.is_action_pressed("language"):
 		_next_language()
 	elif event.is_action_pressed("confirm"):
 		if event is InputEventMouseButton and not _panel.get_global_rect().has_point(event.position):

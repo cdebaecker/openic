@@ -668,7 +668,7 @@ func _reload_from_state(exact := false) -> void:
 	for i in 3:
 		state.block[GameState.OFF_MAP_ID + i] = id.unicode_at(i)
 	if map != null:
-		Audio.stop_music(FADE)   # a load is a map change (the map id is cleared first): f_7583a(1)
+		Audio.stop_music(Audio.DRIVER_FADE)   # a load is a map change (the map id is cleared first): f_7583a(1)
 		await fade(true)
 	layer.clear()
 	events.close_windows()
@@ -1087,7 +1087,8 @@ func _input_bits() -> int:
 			b |= k
 		k <<= 1
 	# ESC (f_8822e bit $8000): on the field it switches auto-walk on, as in the original
-	if Input.is_physical_key_pressed(KEY_ESCAPE):
+	# (the "auto_walk" binding: ESC and a pad button)
+	if Input.is_action_pressed("auto_walk"):
 		b |= 0x8000
 	return b
 
@@ -1229,8 +1230,8 @@ func restore_music() -> void:
 		Audio.stop_music(0.5)
 
 
-## The field's music again after a battle (f_6b3c4, $6B49C): the song that was playing before it,
-## the last one a map load or a script loaded, from its beginning.
+## The field song again (the last one a map load or a script loaded), from its beginning: a
+## cutscene frame that finds the music stopped ($794A2).
 func resume_field_music(or_stop := true) -> void:
 	if _field_music != "":
 		play_music_file(_field_music)
@@ -1247,7 +1248,9 @@ func warp_to(dest: String, dest_trigger: int, facing: int, scripts := true) -> v
 	# map's starts from its beginning, the same track included ($680FA); the same map again keeps it
 	_same_map = dest == from
 	if not _same_map:
-		Audio.stop_music(FADE)
+		# the new map's track starts when the fade has ended (Audio queues it); the original
+		# also holds the screen until then (`$680EA`), the port does not
+		Audio.stop_music(Audio.DRIVER_FADE)
 	var tween := create_tween()
 	tween.tween_method(_set_fade, _fade, 0.0, FADE)
 	await tween.finished

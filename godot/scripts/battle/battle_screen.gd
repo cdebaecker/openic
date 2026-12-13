@@ -71,7 +71,9 @@ func run(mode: int, actor: int) -> String:
 	if mode == 0:
 		await _contact_flash()
 	await field.fade(true)
-	Audio.stop_music(0.3)
+	# f_6abca: the field music fades out, the battle song starts when it has stopped (queued by
+	# Audio during the fade-out; the original holds the screen, the port does not)
+	Audio.stop_music(Audio.DRIVER_FADE)
 	view.load_background(field.map.id)
 	var actors := _actor_bytes()
 	bs = BM.setup_battle(state, data, {"mode": mode, "actor": actor, "scripted": 1 if mode >= 1 else 0,
@@ -110,6 +112,10 @@ func run(mode: int, actor: int) -> String:
 	elif result == "defeat" and not field.auto:
 		await ui.wait_click()   # the Quick Load failed line, then back to the title
 	_apply_actors()
+	# f_72e9a: the music (battle song, jingle) fades out and the field comes back once it has
+	# stopped; then the field loop starts the field song from its beginning ($665D8), after any
+	# battle: field._music_keep_alive (the port does not hold the screen for the fade)
+	Audio.stop_music(Audio.DRIVER_FADE)
 	await field.fade(true)
 	field.layer.clear()
 	field.leave_battle()
@@ -118,12 +124,8 @@ func run(mode: int, actor: int) -> String:
 			field.request_reload()
 		else:
 			field.leave_to_title()
-	# an event battle ($A1A98) leaves the music stopped: the script, its next cutscene or the next
-	# field tick starts it; a defeat fades it (f_6b87c) and the reloaded map starts its own track
-	if result == "defeat":
-		Audio.stop_music(field.FADE)
-	elif not (mode == 2 and result == "victory"):
-		field.resume_field_music()
+	# the music is fading out: after an event battle the script, its next cutscene or the next
+	# field tick starts one; after a defeat the reloaded map starts its own track
 	await field.fade(false)
 	return result
 

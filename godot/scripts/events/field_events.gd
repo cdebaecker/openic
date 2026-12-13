@@ -12,9 +12,6 @@ const GameState := preload("res://scripts/events/game_state.gd")
 const Programs := preload("res://scripts/events/programs.gd")
 const Actors := preload("res://scripts/events/actors.gd")
 const Cutscene := preload("res://scripts/events/cutscene.gd")
-## builtin 15 music(): how long the playing music fades out before the new track (f_7ba5e waits
-## for the driver: 104 to 230 frames of 55 Hz along the story route)
-const SCRIPT_MUSIC_FADE := 3.0
 const MessageEngine := preload("res://scripts/events/message_engine.gd")
 const TextCodec := preload("res://scripts/events/text_codec.gd")
 const SYS := preload("res://scripts/systems/systems_model.gd")
@@ -210,8 +207,8 @@ func _builtin(n: int, args: Array[int], vm) -> int:
 			# frames along the story route, by the song's volume), then the track starts from its
 			# beginning, the same one included
 			if Audio.music_playing():
-				Audio.stop_music(SCRIPT_MUSIC_FADE)
-				await screen.get_tree().create_timer(SCRIPT_MUSIC_FADE).timeout
+				Audio.stop_music(Audio.DRIVER_FADE)
+				await screen.get_tree().create_timer(Audio.DRIVER_FADE).timeout
 			else:
 				Audio.stop_music()
 			screen.play_music_index(args[0])
@@ -667,13 +664,13 @@ func picture(n: int) -> void:   # f_798e8
 func music_fade_out(n: int) -> void:
 	_next_music = n
 	if Audio.music_playing():
-		Audio.stop_music(SCRIPT_MUSIC_FADE)
-		await screen.get_tree().create_timer(SCRIPT_MUSIC_FADE).timeout
+		Audio.stop_music(Audio.DRIVER_FADE)
+		await screen.get_tree().create_timer(Audio.DRIVER_FADE).timeout
 	else:
 		Audio.stop_music()
 
 
-
+## A cutscene frame where something moves finds the music stopped ($794A2): the field song again.
 func music_keep_alive() -> void:
 	if not Audio.music_playing():
 		if Audio.log_music:

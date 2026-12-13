@@ -32,6 +32,8 @@ const ACTIONS := [
 	["fast_forward", "Fast forward (hold)", "早送り（押し続け）", KEY_TAB, JOY_BUTTON_RIGHT_SHOULDER, "Avance rapide (maintenir)"],
 	["quick_save", "Quick save", "クイックセーブ", KEY_F5, JOY_BUTTON_LEFT_SHOULDER, "Sauvegarde rapide"],
 	["quick_load", "Quick load", "クイックロード", KEY_F9, JOY_BUTTON_LEFT_STICK, "Chargement rapide"],
+	["auto_walk", "Auto-walk (ESC, field)", "自動移動（ESC・フィールド）", KEY_ESCAPE, JOY_BUTTON_RIGHT_STICK, "Marche auto (Échap, terrain)"],
+	["language", "Language (title)", "言語（タイトル）", KEY_L, JOY_BUTTON_Y, "Langue (titre)"],
 ]
 ## Extra bindings that stay whatever the user binds (the numeric keypad of the X68000, Space as
 ## a second confirm, the mouse buttons).

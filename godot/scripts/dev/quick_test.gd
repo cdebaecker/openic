@@ -127,7 +127,9 @@ func _one(path: String, name: String) -> int:
 	var actor := -1
 	for i in range(3, f.events.n_actors):
 		var t: Array = f.events.entries.get("actors", [])
-		if i - 3 < t.size() and int(t[i - 3]["talk"]) != 0 and (f.field.act[i].flags & 0x80):
+		# talk actors only (types 0 / 2): a chest's word is its item code, not an entry
+		if i - 3 < t.size() and int(t[i - 3]["talk"]) != 0 and (f.field.act[i].flags & 0x80) \
+				and f.field.act[i].type in [0, 2]:
 			actor = i
 			break
 	if actor < 0:

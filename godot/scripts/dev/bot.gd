@@ -21,7 +21,11 @@ const StoryRoute := preload("res://scripts/dev/story_route.gd")
 const GameState := preload("res://scripts/events/game_state.gd")
 const UiCommands := preload("res://scripts/systems/ui_commands.gd")
 const SYS := preload("res://scripts/systems/systems_model.gd")
+const BM := preload("res://scripts/battle/battle_model.gd")
 const FieldMap := preload("res://scripts/field/field_map.gd")
+## The rail's stations (AK2 D-Town, BK2 West Ward, CK2 Jura Ward): each one's t1 is the ride, a menu
+## of the three in this order with its own "Get off" (f_12e); the party arrives on the other's t1.
+const RIDES := ["AK2", "BK2", "CK2"]
 const DIRS := [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
 const ARROWS := ["ui_up", "ui_right", "ui_down", "ui_left"]
 ## frames without progress before a field goal is given up
@@ -37,6 +41,12 @@ var _answers: Array = []        # queued answers for the script menus (m steps)
 var _intent := -1               # the command menu item the bot opened it for
 var _menu_key := ""             # topic menus: the next item each time the same menu comes back
 var _menu_pick := 0
+var _ride_goal := ""   # the map a walk off the walkthrough heads for (the rail's menu answer)
+var _spot_rot := {}   # "map/trigger" -> the next answer for a scripted spot's menu off the walkthrough
+var _chest_tries := {}   # "map/actor/var4" -> tries at a chest that stays closed
+var _walls := {}   # "map/var4" -> cells of people who talk at every step and never move
+var _door_retry := 0   # a walkthrough door crossed again after it only ran a scene
+var _reaching := {}   # the goal being walked to (for the menus met on the way)
 var _held := -1                 # the arrow held (index in ARROWS)
 var _out := "user://bot"
 var _explore := true
@@ -55,6 +65,7 @@ var _last_what := ""            # the last _reach's outcome
 var _grind := {}                # training before a lost step: {step, gain, base, trips}
 var _errand := {}               # a walk to the shops: {home, maxd, visited, hops}
 var _shop_first := false
+var _gear_list := false
 var _shopped_money := -1        # money when the bot last went shopping
 var _battle_choice := {}
 var _counts := {"talks": 0, "chests": 0, "battles": 0, "won": 0, "lost": 0, "fled": 0, "doors": 0,
@@ -68,6 +79,7 @@ var _equip_slot := -1
 var _saved := {}                # the bot's state at its last save: {step, map, talked}
 var _save_done := false
 var _heal := {}                 # the pill being used from the ITEM command
+var _heal_pills := 0
 var _heal_tries := 0
 var _check_var4 := -1           # var 4 at the walkthrough's last check
 var _walk_map := ""             # where the walkthrough's last step left the party
@@ -106,6 +118,8 @@ func _ready() -> void:
 			_explore = false
 		elif arg.begins_with("--bot-from="):
 			_from = arg.trim_prefix("--bot-from=")
+		elif arg == "--bot-gear":
+			_gear_list = true   # development: the weapons and who can hold them, on the first map, then quit
 		elif arg == "--bot-shop":
 			_shop_first = true   # development: a shopping trip on the first map, as after a battle lost
 		elif arg == "--bot-doors":
@@ -359,8 +373,16 @@ func _answer(p: Dictionary) -> void:
 
 ## Script menus (VM builtin 24, yes / no prompts): the walkthrough's queued answer, else the first
 ## item, and the next item each time the same menu comes back (topic menus: every topic is asked).
+## The walkthrough's next menu answer is for this menu: one met on the walkthrough's own walk (or
+## its scene), not on a shopping trip or a talk while exploring (A02's counter took the answer
+## queued for AK2's ride; A3B's shop list the bartender's "See Airen").
+func _walk_answer() -> bool:
+	return not _answers.is_empty() and _errand.is_empty() and (_reaching.is_empty() \
+		or str(_reaching.get("why", "")).begins_with("walkthrough"))
+
+
 func _choose_answer(p: Dictionary) -> int:
-	if not _answers.is_empty():
+	if _walk_answer():
 		_menu_key = ""
 		var a := clampi(int(_answers.pop_front()), 0, int(p["n"]) - 1)
 		_say("menu (script, %d items): the walkthrough's answer %d" % [int(p["n"]), a])
@@ -372,6 +394,43 @@ func _choose_answer(p: Dictionary) -> int:
 			if t.contains("SAVE") or t.contains("ＳＡＶＥ") or t.contains("セーブ"):
 				_say("menu (script, %d items): %s, to save" % [int(p["n"]), str(texts[i])])
 				return i
+	if _want_save:
+		var texts0: Array = p.get("texts", [])
+		for i in texts0.size():
+			var t0 := str(texts0[i]).to_upper()
+			if t0.contains("SAVE") or t0.contains("ＳＡＶＥ") or t0.contains("セーブ"):
+				_say("menu (script, %d items): %s, to save" % [int(p["n"]), str(texts0[i])])
+				return i
+	var f := _field()
+	if not _reaching.is_empty() and str(_reaching.get("kind", "")) == "trigger" and f != null and f.map != null \
+			and not str(_reaching.get("why", "")).begins_with("walkthrough"):
+		var ti := int(_reaching["i"])
+		if RIDES.has(f.map.id) and ti == 1 and int(p["n"]) == RIDES.size() and _ride_goal != "":
+			# the rail: the station nearest the walk's goal
+			var best := -1
+			var best_d := 1 << 20
+			for si in RIDES.size():
+				var stn: String = RIDES[si]
+				if stn == f.map.id:
+					continue
+				var dd := 0
+				if stn != _ride_goal:
+					var hh := _hops(stn, [_ride_goal], 1)
+					dd = 1 << 19 if hh.is_empty() else int(hh[2])
+				if dd < best_d:
+					best_d = dd
+					best = si
+			if best >= 0:
+				_say("menu (rail on %s): to %s, for %s" % [f.map.id, RIDES[best], _ride_goal])
+				return best
+		if ti < f.map.triggers.size() and _dest(f.map.triggers[ti]) == "" and not SHOPS.has(f.map.id):
+			# a scripted spot's menu off the walkthrough (not a shop's counter: its SIVA terminal) (AK2's ride: "Get off" first): the next
+			# answer each time the spot is tried again
+			var sk := "%s/%d" % [f.map.id, ti]
+			var rot := int(_spot_rot.get(sk, 0))
+			_spot_rot[sk] = rot + 1
+			_say("menu (script, %d items) on spot %s: answer %d" % [int(p["n"]), sk, rot % int(p["n"])])
+			return rot % int(p["n"])
 	var key: String = p.get("key", "")
 	_menu_pick = (_menu_pick + 1) % int(p["n"]) if key == _menu_key else 0
 	_menu_key = key
@@ -391,7 +450,7 @@ func _pick_rows(p: Dictionary, want: int) -> void:
 
 func _menu(p: Dictionary) -> void:
 	var win: String = p.get("win", "")
-	if not _answers.is_empty() and win not in ["command", "charsel", "equipHead", "shopQty", "confirm", "load", "slots"]:
+	if _walk_answer() and win not in ["command", "charsel", "equipHead", "shopQty", "confirm", "load", "slots"]:
 		var a := int(_answers.pop_front())
 		_say("menu %s: the walkthrough's answer %d" % [win, a])
 		await _pick_rows(p, a)
@@ -442,7 +501,7 @@ func _menu(p: Dictionary) -> void:
 		_save_done = true
 		if p.get("save", false):
 			_saved = {"step": _step, "map": _map_id(), "talked": _talked.duplicate(), "var4": _var4(),
-				"walk_map": _walk_map}
+				"walk_map": _walk_map, "progress": _progress(_field()) if _field() != null else 0}
 			_say("saved on %s at step %d" % [_map_id(), _step])
 			_want_save = false
 		else:
@@ -467,7 +526,7 @@ func _menu(p: Dictionary) -> void:
 func _list(p: Dictionary) -> void:
 	var want := -1
 	var win: String = p.get("win", "")
-	if not _answers.is_empty() and not p.has("list") and _shop_plan.is_empty() and _heal.is_empty() \
+	if _walk_answer() and not p.has("list") and _shop_plan.is_empty() and _heal.is_empty() \
 			and win not in ["equipList", "itemCmd", "itemList", "shopList"]:
 		# the walkthrough's answer (the terminal's lists, ...)
 		want = int(_answers.pop_front())
@@ -545,14 +604,20 @@ func _battle_cmd(p: Dictionary) -> void:
 	_battle_choice = f._battle._auto_command(p["battle"], int(p["idx"]), int(p["attempt"]))
 	var b: Dictionary = p["battle"]
 	if int(_battle_choice["cmd"]) == 2 and int(p["attempt"]) >= 2 and not int(b.get("event", 0)) \
-			and (p["codes"] as Array).has(3):
-		# the attack refused (no ammunition) and no spell: away from an ordinary battle, as a
-		# player would (guarding only lets a poison wear the party down, C50's Solid)
+			and (p["codes"] as Array).has(3) and (_fleeing or not _party_can_fight(f, b)):
+		# the attack refused (no ammunition) and no spell, and nobody else can fight: away from an
+		# ordinary battle, as a player would (guarding only lets a poison wear the party down, C50's
+		# Solid); while another member still can, this one guards
 		_battle_choice = {"cmd": 3, "spell": 0, "item": 0, "target": 0}
 		if not _fleeing:
 			_fleeing = true
 			_counts["fled"] += 1
-			_say("battle: %s cannot attack, the party flees" % str(SYS.party(f.state)[int(p["idx"])]))
+			var held := []
+			for c: int in SYS.party(f.state):
+				var g := _gun(f.state.block[SYS.char_off(c) + SYS.C_WEAPON]) if c >= 0 and c < 8 else []
+				held.append("%d:%s" % [c, "-" if g.is_empty() else "%d/%d" % [
+					f.state.item_count(int(g[0])) + f.state.item_count(int(g[0]) | 0x100), int(g[1])]])
+			_say("battle: nobody can attack (rounds held/a shot %s), the party flees" % " ".join(held))
 	var want: int = (p["codes"] as Array).find(int(_battle_choice["cmd"]))
 	if want < 0:
 		want = (p["codes"] as Array).find(2)   # defend
@@ -611,6 +676,12 @@ func _field_turn(f: Node) -> void:
 	# battle: the party goes into it whole)
 	var before_lost := _grind.is_empty() and _lost.keys().any(func(k: int) -> bool: return k >= _step and k - _step <= 4)
 	var code := _heal_code(f, 0.9 if before_lost else 0.5)
+	var pills := 0
+	for pc in [1, 2, 3, 4]:
+		pills += f.state.item_count(pc)
+	if pills < _heal_pills:
+		_heal_tries = 0   # the last one was taken: only a heal that did nothing counts as a try
+	_heal_pills = pills
 	if code and _heal_tries < 3:
 		_heal_tries += 1
 		_heal = {"code": code, "below": 0.9 if before_lost else 0.8}
@@ -771,19 +842,50 @@ func _field_turn(f: Node) -> void:
 		_walk_var4 = _var4()
 	# shopping: a shop next to the walkthrough's map with money earned since the last visit, or the
 	# nearest shops after an event battle lost
+	if _gear_list:
+		var tb: Dictionary = SYS.tables()
+		for c: int in f.state.party_ids():
+			_say("gear: %d holds %x, mask %x" % [c, f.state.block[SYS.char_off(c) + SYS.C_WEAPON],
+				f.state.block[SYS.char_off(c) + SYS.C_MASK]])
+		for w in tb["weapons"].size():
+			var d: int = tb["weapons"][w]["data_offset"]
+			if not d:
+				continue
+			var who := []
+			for c: int in f.state.party_ids():
+				if f.state.block[SYS.char_off(c) + SYS.C_MASK] & (1 << (SYS._raw(d + 4) & 31)):
+					who.append(c)
+			_say("gear: w %x atk %d ammo %d burst %d single %d price %d held by %s" % [w, _power(0, w),
+				SYS._raw(d + 5) & 15, SYS._raw(d + 6), SYS._raw(d + 7), SYS.item_price(0x200 | w), str(who)])
+		get_tree().quit()
+		return
 	if _shop_first:
 		_shop_first = false
 		_probe(f)
 		var near0 := _hops(f.map.id, SHOPS)
 		if not near0.is_empty():
 			_errand = _new_errand(f, int(near0[2]) + 8)
-	if _errand.is_empty() and _ammo_low(f) and f.state.money() >= 300 and _ammo_checked != _probed_key(f):
+	# rounds low (or hurt with no pills): to the shops within 8 doors, once a part of a map; a party
+	# that cannot fight any more (no shot left, or hurt with no pills) goes however far they are
+	var unfit := _pills_out(f) or _no_shot(f)
+	var pills_low: bool = _pills_low(f) and f.state.money() != _pills_trip_money   # (once, if nothing was bought)
+	if _errand.is_empty() and (_ammo_low(f) or unfit or pills_low) and f.state.money() >= 300 \
+			and (_ammo_checked != _probed_key(f) or (unfit and _unfit_checked != _probed_key(f))):
 		_probe(f)
 		_ammo_checked = _probed_key(f)
-		var near_a := _hops(f.map.id, SHOPS, _arrived_on)
-		if not near_a.is_empty() and int(near_a[2]) <= 8:
-			_say("ammunition low: to the shops (%s, %d doors)" % [near_a[0], int(near_a[2])])
+		if unfit:
+			_unfit_checked = _probed_key(f)
+		var pool_a: Array = SHOPS
+		if pills_low and not _ammo_low(f) and not unfit:
+			pool_a = SHOPS.filter(func(m: String) -> bool: return _sells_pills(m))   # (A02 sells none)
+		var near_a := _hops(f.map.id, pool_a, _arrived_on)
+		if not near_a.is_empty() and (int(near_a[2]) <= 8 or unfit):
+			_say("%s: to the shops (%s, %d doors)" % ["ammunition low" if _ammo_low(f) else \
+				("hurt, no pills" if _pills_out(f) else "pills low"),
+				near_a[0], int(near_a[2])])
 			_errand = _new_errand(f, int(near_a[2]) + 2)
+			if pills_low:
+				_pills_trip_money = f.state.money()
 	if _errand.is_empty() and f.map.id == _walk_map and f.state.money() >= _shopped_money + 1000 \
 			and _near_checked != _probed_key(f):
 		_probe(f)
@@ -811,6 +913,8 @@ func _field_turn(f: Node) -> void:
 						return
 			(_errand["visited"] as Array).append(f.map.id)
 			_shopped_money = f.state.money()
+		if int(_errand["phase"]) == 2 and f.state.money() < 100 and not _want_save and not _errand.has("home_only"):
+			_errand["home_only"] = true   # nothing more to buy with what is left: home
 		var pool: Array = SHOPS if int(_errand["phase"]) == 1 else _errand["to_buy"]
 		var left := [] if _errand.has("home_only") else \
 			pool.filter(func(m: String) -> bool: return not (_errand["visited"] as Array).has(m))
@@ -821,6 +925,8 @@ func _field_turn(f: Node) -> void:
 			var from_home := _hops(_errand["home"], [to[0]], int(_errand["arr"]))
 			if not from_home.is_empty() and int(from_home[2]) <= int(_errand["maxd"]):
 				goal = to[0]
+		if goal != "":
+			pass
 		elif int(_errand["phase"]) == 1 and not (_errand["visited"] as Array).is_empty() and not _errand.has("home_only"):
 			# every shop looked at: back to them to buy
 			_errand["phase"] = 2
@@ -828,6 +934,10 @@ func _field_turn(f: Node) -> void:
 			_errand["visited"] = []
 			_errand["spots"] = {}
 			_say("shopping: the lists of %s seen, %d HD" % [", ".join(_errand["to_buy"]), f.state.money()])
+			return
+		elif to.is_empty() and not left.is_empty() and not SHOPS.has(f.map.id) and _free_spot(f) >= 0:
+			# no known way on from this part: a scripted spot first (C20's elevators)
+			await _reach(f, {"kind": "trigger", "i": _free_spot(f, true), "why": "shopping (no way known: spot)"})
 			return
 		elif f.map.id != _errand["home"]:
 			goal = _errand["home"]
@@ -952,7 +1062,20 @@ func _field_turn(f: Node) -> void:
 				_say("FAIL step %s: %s has no such trigger" % [st, f.map.id])
 				_done = true
 				return
+			var map_t: String = f.map.id
+			var v4_t: int = _var4()
+			var to_t: String = _dest(f.map.triggers[n])
 			await _reach(f, {"kind": "trigger", "i": n, "why": "walkthrough " + st})
+			if to_t != "" and to_t != map_t and _field() == f and f.map != null and f.map.id == map_t \
+					and _var4() == v4_t and _step == _cur_step + 1 and not _last_what.begins_with("NO PATH"):
+				# a door to another map that only ran a scene (A3B's t1 after 510: a talk first):
+				# the step again, not the next one on the wrong map
+				_door_retry += 1
+				if _door_retry <= 4:
+					_step = _cur_step
+					_hist.pop_back()
+			else:
+				_door_retry = 0
 		"a", "W":
 			await _reach(f, {"kind": "actor", "i": n, "why": "walkthrough " + st})
 		"o":
@@ -972,8 +1095,8 @@ func _field_turn(f: Node) -> void:
 
 ## What to buy in this shop, from the lists of the shops seen (as a player reads them, prices
 ## included): the money is shared out among the members, weapons first, then body armour (each
-## member the best that its share pays for, then the rest raises them in turn), a gun with 20 rounds
-## of its ammunition; then ammunition and healing pills. What another shop of the trip sells is
+## member the best that its share pays for, then the rest raises them in turn), a gun priced with 40
+## shots of its rounds; then ammunition and healing pills. What another shop of the trip sells is
 ## bought there. On a trip's first look at shops not seen yet, nothing is bought (they are all looked
 ## at first). The equipping follows on the field.
 func _plan_shopping(shop: Dictionary) -> void:
@@ -1003,8 +1126,35 @@ func _plan_shopping(shop: Dictionary) -> void:
 						sold[code] = [m, k]
 	var party: Array = st.party_ids()
 	var buys := []   # {code, slot, row, char} or {code, qi}
-	var reserved := 0   # set aside for a new gun's first rounds
+	var reserved := 0   # set aside for a new gun's first rounds and the gunners' shots
+	var shots := {}   # ammunition code -> rounds the gunners want (40 shots each)
 	for row in [0, 1]:
+		if row == 1:
+			# before body armour: 40 shots for each member who will hold a gun (they share the
+			# rounds; armour on a party without rounds only makes the battles it runs from longer)
+			var first := {}   # ammunition code -> rounds already set aside with a new gun
+			for slot in party.size():
+				var c: int = party[slot]
+				if c == 4 or c == 6 or c > 7:
+					continue
+				var w: int = st.block[SYS.char_off(c) + SYS.C_WEAPON]
+				var bought := false
+				for b: Dictionary in buys:
+					if int(b["slot"]) == slot:
+						w = int(b["code"]) & 0xff
+						bought = true
+				var g := _gun(w)
+				if not g.is_empty():
+					shots[g[0]] = int(shots.get(g[0], 0)) + 40 * int(g[1])
+					if bought:
+						first[g[0]] = int(first.get(g[0], 0)) + 40 * int(g[1])
+			for a: int in shots:
+				var ac := a if sold.has(a) else (a | 0x100 if sold.has(a | 0x100) else 0)
+				var want: int = int(shots[a]) - st.item_count(a) - st.item_count(a | 0x100) - int(first.get(a, 0))
+				if ac and want > 0:
+					var cost: int = mini(money, want * SYS.item_price(ac))
+					money -= cost
+					reserved += cost
 		# the members this row is for, and what is better than theirs: [code, power, cost]
 		var needs := []
 		for slot in party.size():
@@ -1023,12 +1173,15 @@ func _plan_shopping(shop: Dictionary) -> void:
 					var d: int = tb["weapons"][idx]["data_offset"] if idx < tb["weapons"].size() else 0
 					if not d or not (st.block[o + SYS.C_MASK] & (1 << (SYS._raw(d + 4) & 31))):
 						continue
-					var ammo: int = (SYS._raw(d + 5) & 15) + 0x11 if SYS._raw(d + 5) & 15 else 0
-					if ammo and st.item_count(ammo) + st.item_count(ammo | 0x100) < 20:
+					var g := _gun(idx)
+					if not g.is_empty():
+						# a gun is priced with 40 shots of its rounds: what it costs to use (C50: the
+						# machine gun's 9-round bursts for three members spent more than the battles paid)
+						var ammo: int = g[0]
 						var ac := ammo if sold.has(ammo) else (ammo | 0x100 if sold.has(ammo | 0x100) else 0)
 						if not ac:
 							continue   # a gun without rounds
-						cost += 20 * SYS.item_price(ac)
+						cost += 40 * int(g[1]) * SYS.item_price(ac)
 				else:
 					var cat: int = SYS._armour_raw(idx).z
 					if not (cat == 0 or (cat == 5 and c == 3)):
@@ -1061,8 +1214,18 @@ func _plan_shopping(shop: Dictionary) -> void:
 				var code: int = nd["pick"][0]
 				reserved += int(nd["pick"][2]) - SYS.item_price(code)   # the rounds, bought below
 				buys.append({"code": code, "slot": nd["slot"], "row": row, "char": nd["c"]})
-	# ammunition for the guns the members will hold
+	# ammunition for the guns the members will hold (ten HP pills kept for first: a party out of
+	# pills goes on hurt; C5B, after the money went on a gun and its rounds)
 	money += reserved
+	var pill_keep := 0
+	var pill_kept := 0
+	for code in [3, 2, 1]:
+		if sold.has(code) and st.item_count(1) + st.item_count(2) + st.item_count(3) + st.item_count(4) < 5:
+			pill_keep = 10 * SYS.item_price(code) if 10 * SYS.item_price(code) <= money / 3 else 0
+			if pill_keep:
+				pill_kept = code
+			break
+	money -= pill_keep
 	var guns := {}
 	for slot in party.size():
 		var c: int = party[slot]
@@ -1078,15 +1241,21 @@ func _plan_shopping(shop: Dictionary) -> void:
 	for code: int in guns:
 		for alt in [code, code | 0x100]:
 			if sold.has(alt) and st.item_count(alt) < 300:
+				var have: int = st.item_count(code) + st.item_count(code | 0x100)
 				if SYS.item_price(alt) * 100 <= money / 2:
 					money -= SYS.item_price(alt) * 100
 					buys.append({"code": alt, "qi": 2})
-				else:
-					for n in 5:   # tens while the money lasts, up to 50
-						if SYS.item_price(alt) * 10 > money:
-							break
-						money -= SYS.item_price(alt) * 10
-						buys.append({"code": alt, "qi": 1})
+					have += 100
+				# then tens while the money lasts, up to the gunners' shots (at least 50 rounds)
+				var n := 0
+				while SYS.item_price(alt) * 10 <= money and n < 30 \
+						and have < maxi(50, int(shots.get(code, 0))):
+					money -= SYS.item_price(alt) * 10
+					buys.append({"code": alt, "qi": 1})
+					have += 10
+					n += 1
+	if pill_kept:
+		buys.append({"code": pill_kept, "qi": 1})
 	for code in [4, 3, 2, 1, 6, 5]:   # pills: HP +9999 / 300 / 100 / 50, MP +200 / 50
 		if sold.has(code) and st.item_count(code) < 10 and SYS.item_price(code) * 10 <= money / 2:
 			money -= SYS.item_price(code) * 10
@@ -1133,7 +1302,20 @@ func _new_errand(f: Node, maxd: int) -> Dictionary:
 			(e["to_buy"] as Array).append(m)
 	if int(e["phase"]) == 1:
 		e["to_buy"] = []
+	# a shop's terminal on the way: save there when levels or money were gained since the last save
+	# (a battle lost goes back to it: the training and its money with it)
+	if _progress(f) > int(_saved.get("progress", -1)):
+		_want_save = true
 	return e
+
+
+## What a save keeps that matters to the bot: the party's levels, and money in 500s.
+func _progress(f: Node) -> int:
+	var n: int = f.state.money() / 500
+	for c: int in f.state.party_ids():
+		if c >= 0 and c < 8:
+			n += 100 * f.state.block[SYS.char_off(c) + SYS.C_LEVEL]
+	return n
 
 
 func _member_hp(f: Node, c: int) -> float:
@@ -1231,6 +1413,10 @@ func _next_goal(f: Node) -> Dictionary:
 	var best := {}
 	var best_d := 1 << 30
 	var acts: Array = f.events.entries.get("actors", [])
+	# a party that cannot fight (no shot left, or hurt with no pills) opens no chest (some hold an
+	# enemy) and seeks no enemy: the shops first (C5B: a chest's battle again and again, fled each
+	# time, until the last member fell)
+	var unfit := _pills_out(f) or _no_shot(f)
 	for i in range(3, f.events.n_actors):
 		var a = f.field.act[i]
 		if not (a.flags & 0x80) or not (int(f.events.sprites[i]["visible"]) & 0x80):
@@ -1245,9 +1431,12 @@ func _next_goal(f: Node) -> Dictionary:
 		elif a.type == 3:
 			var recs: PackedByteArray = f.events.prog.get("actors", PackedByteArray())
 			var o := 16 + 8 * (i - 3)
-			if o + 8 <= recs.size() and not f.state.chest_open(recs[o + 5]):
+			# (at most 3 tries a chapter: F60's actor 17 holds a battle won each time, the chest
+			# never marked open: a money loop, not a chest)
+			if o + 8 <= recs.size() and not f.state.chest_open(recs[o + 5]) and not unfit \
+					and int(_chest_tries.get("%s/%d" % [key, _var4()], 0)) < 3:
 				why = "chest"
-		elif a.type == 4 and not _fought.has("%s/%d" % [key, _var4()]) and _hp_ratio(f) > 0.5:
+		elif a.type == 4 and not _fought.has("%s/%d" % [key, _var4()]) and _hp_ratio(f) > 0.5 and not unfit:
 			why = "fight"
 		if why == "":
 			continue
@@ -1262,6 +1451,8 @@ func _next_goal(f: Node) -> Dictionary:
 ## reached: a talk ran, a chest opened, a battle started, the trigger fired or the map changed.
 func _reach(f: Node, g: Dictionary) -> void:
 	var map0: String = f.map.id
+	var defeats0 := int(f.get_meta("defeats", 0))
+	_reaching = g
 	var talks0: int = f.events.talks
 	var battles0: int = _counts["battles"]
 	var frames := 0
@@ -1279,6 +1470,8 @@ func _reach(f: Node, g: Dictionary) -> void:
 	var trail := []
 	var seen := Vector2i(f.field.act[0].x, f.field.act[0].y)
 	var jumped := false   # moved across the map at once: an inner door, a script's warp
+	var busy_n := 0
+	var busy_at := Vector2i(-1, -1)
 	_path = []
 	while frames < GIVE_UP:
 		if not is_instance_valid(f) or _field() != f or f.map == null or f.map.id != map0:
@@ -1294,7 +1487,39 @@ func _reach(f: Node, g: Dictionary) -> void:
 			if _trace:
 				_say("  busy at %s, last trigger %d pending %d, var4 %d" % [str(Vector2i(lead_x(f), f.field.act[0].y)),
 					f.field.last_trigger, f.field.pending, _var4()])
+			var bpos := Vector2i(f.field.act[0].x, f.field.act[0].y)
+			busy_n = busy_n + 1 if bpos == busy_at else 0
+			busy_at = bpos
+			if busy_n >= 30:
+				# busy again and again in the same place (C20 after 520: the walk never got a step in)
+				_say("  STUCK busy at %s: busy %s waiting %s battle %s ended %s point %s events %s" % [str(bpos),
+					str(f._busy), str(f._waiting), str(f._battle != null), str(f.ended), str(BotView.point.keys()),
+					str(f.events.busy)])
+				# the person talked to at every step stands for good: a wall for this chapter's plans
+				var wk := "%s/%d" % [f.map.id, _var4()]
+				var wall: Dictionary = _walls.get_or_add(wk, {})
+				for j in range(3, f.events.n_actors):
+					var a = f.field.act[j]
+					if (a.flags & 0x80) and a.visible == 0x80 and absi(a.x - bpos.x) <= 3 and absi(a.y - bpos.y) <= 3:
+						for bx in range(a.x - 1, a.x + maxi(1, a.w)):
+							for by in range(a.y - maxi(1, a.h) + 1, a.y + 1):
+								wall[Vector2i(bx, by)] = true
+						_say("  actor %d at (%d, %d) is a wall on %s now" % [j, a.x, a.y, wk])
+				no_path = true
+				break
+			var battles_b: int = _counts["battles"]
 			await _settle(f)
+			if g["kind"] == "actor" and _counts["battles"] != battles_b and is_instance_valid(f) and _field() == f \
+					and f.map != null and f.map.id == map0 and rearms < 20:
+				# a random battle on the way (F60's floor): the walk to the person or chest goes on,
+				# unless the leader stood beside it (a battle in its script)
+				var ga = f.field.act[i]
+				var gl = f.field.act[0]
+				if absi(ga.x - gl.x) + absi(ga.y - gl.y) > 3:
+					rearms += 1
+					_path = []
+					still = 0
+					continue
 			if battle_on_goal and rearms < 3 and is_instance_valid(f) and _field() == f and f.map != null \
 					and f.map.id == map0 and f.field.last_trigger == i:
 				rearms += 1
@@ -1474,9 +1699,14 @@ func _reach(f: Node, g: Dictionary) -> void:
 		_counts["gave_up"] += 1
 		if key != "":
 			_skipped[key] = true
+	if g["why"] == "chest":
+		var ck := "%s/%d" % [str(g.get("key", "")), _var4()]
+		_chest_tries[ck] = int(_chest_tries.get(ck, 0)) + 1
 	if g["why"] == "chest" and what != "GAVE UP" and not no_path:
 		_counts["chests"] += 1
-	if f.map.id != map0 and g["kind"] == "trigger":
+	if f.map.id != map0 and g["kind"] == "trigger" and int(f.get_meta("defeats", 0)) == defeats0:
+		# (not across a battle lost: the save restored is not where the door leads; C5B's t1, event
+		# battle 3's door, was taken for a way to C10 and the next shopping trip walked into it)
 		_links["%s/%d" % [map0, i]] = f.map.id
 		_last_door = [map0, i]
 	elif is_instance_valid(f) and _field() == f and f.map != null and f.map.id == map0:
@@ -1486,14 +1716,44 @@ func _reach(f: Node, g: Dictionary) -> void:
 		if jumped:
 			# an inner door or a script's warp: the party is somewhere else on the map, where the
 			# trigger it stands on is (the door's arrival)
+			var came_on := _arrived_on
 			_arrived_on = -1
 			for k in f.map.triggers.size():
 				if _dest(f.map.triggers[k]) != "" and _on_trigger(f.map.triggers[k], ld.x, ld.y):
 					_arrived_on = k
+			if _arrived_on < 0:
+				_probed = ""
+				_probe(f)   # set down off the doors (C20: on the other elevator's spot): the part by its doors
+			if g["kind"] == "trigger" and _dest(f.map.triggers[i]) == "" and _arrived_on >= 0 and came_on >= 0:
+				# a scripted spot's warp (C20's elevators): a way between the map's parts for the
+				# planner, from the part the party used it from
+				_warps["%s/%d/%d" % [map0, came_on, i]] = _arrived_on
+				# set down by another spot (C20: t8 -> t7, the party placed beside it): the nearest
+				# within a few steps is taken as the way back
+				var near_k := -1
+				var near_d := 5
+				for k in f.map.triggers.size():
+					var tk: Dictionary = f.map.triggers[k]
+					if k == i or _dest(tk) != "" or not (int(tk["flags"]) & 0x80):
+						continue
+					var dx := maxi(0, maxi(int(tk["x"]) - ld.x, ld.x - (int(tk["x"]) + int(tk["w"]) - 1)))
+					var dy := maxi(0, maxi(int(tk["y"]) - ld.y, ld.y - (int(tk["y"]) + int(tk["h"]) - 1)))
+					if dx + dy < near_d:
+						near_d = dx + dy
+						near_k = k
+				if near_k >= 0 and not _warps.has("%s/%d/%d" % [map0, _arrived_on, near_k]):
+					_warps["%s/%d/%d" % [map0, _arrived_on, near_k]] = came_on
 			_probed = ""
 		elif g["kind"] == "trigger" and fired and (int(f.map.triggers[i]["flags"]) & 0x80):
 			# a script door that did not move the party (B20's elevators without the Inner ID)
 			_dead["%s/%d/%d" % [map0, i, _var4()]] = true
+		elif g["kind"] == "trigger" and fired:
+			# a door that fired three times without taking the party anywhere (AK2's t1: a ride
+			# back the money left does not pay for) is not a way any more
+			var sk := "%s/%d/%d" % [map0, i, _var4()]
+			_still[sk] = int(_still.get(sk, 0)) + 1
+			if int(_still[sk]) >= 3:
+				_dead[sk] = true
 	if str(g["why"]).begins_with("walkthrough") and _field() == f and f.map != null:
 		_backs = 0
 		_walk_map = f.map.id
@@ -1734,6 +1994,7 @@ func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
 		_say("  map:\n%s" % "\n".join(lines))
 	# the passes: round the people and off other triggers; then (the walkthrough's walks) over
 	# other triggers; then through the people (a talk on the way)
+	var wall: Dictionary = _walls.get("%s/%d" % [map.id, _var4()], {})
 	var people := blocked
 	# first pass: a cell clear of the doors not walked to (the game's corner slide, f_7a0xx, can
 	# carry a held step onto one, and a door crossed along its strip lands inside a wall on the
@@ -1753,7 +2014,7 @@ func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
 		# triggers that are not doors (an automatic door's open / close spots, B51)
 		var avoid_triggers: bool = pass_n == 0 or (pass_n == 2 and story) or (pass_n == 1 and not story)
 		var doors_only: bool = not story and pass_n >= 2
-		blocked = people if pass_n == 0 or (pass_n == 1 and story) or (pass_n == 2 and not story) else {}
+		blocked = people if pass_n == 0 or (pass_n == 1 and story) or (pass_n == 2 and not story) else wall
 		var prev := {start: null}
 		var q: Array[Vector3i] = [start]
 		var head := 0
@@ -1920,13 +2181,41 @@ func _edges(m: String, arr := -1) -> Array:
 			if _dead.has("%s/%d/%d" % [m, e[0], _var4()]) or not (r.is_empty() or r.has(e[0])):
 				continue
 			l.append([e[0], m, -1])
-		elif r.is_empty() or r.has(e[0]):
+		elif (r.is_empty() or r.has(e[0])) and not _dead.has("%s/%d/%d" % [m, e[0], _var4()]):
 			l.append([e[0], e[1], e[2]])
 	for k: String in _links:
 		var t := k.substr(m.length() + 1).to_int()
 		if k.begins_with(m + "/") and not direct.has(t) and (r.is_empty() or r.has(t)):
 			l.append([t, _links[k], -1])
+	if RIDES.has(m) and (r.is_empty() or r.has(1) or arr == 1) and not _dead.has("%s/1/%d" % [m, _var4()]):
+		for st: String in RIDES:
+			if st != m:
+				l.append([1, st, 1])
+	for k: String in _warps:
+		var w := k.split("/")
+		if w[0] == m and (r.is_empty() or r.has(int(w[1])) or int(w[1]) == arr):
+			l.append([int(w[2]), m, int(_warps[k])])
 	return l
+var _still := {}   # "map/trigger/var4" -> times a door fired without moving the party
+var _warps := {}   # "map/arrival/spot" -> the trigger a scripted spot's warp put the party on
+
+
+## A shopping trip with no known way on: this part of the map's scripted spots, each once a trip,
+## as a player tries an elevator (a warp is learnt as a way for the planner); -1 when none is left.
+func _free_spot(f: Node, take := false) -> int:
+	var tried: Dictionary = _errand.get_or_add("warp_tried", {})
+	for j in f.map.triggers.size():
+		var t: Dictionary = f.map.triggers[j]
+		var key := "%s/%d" % [f.map.id, j]
+		if _dest(t) != "" or not (int(t["flags"]) & 0x80) or tried.has(key) or _dead.has("%s/%d/%d" % [f.map.id, j, _var4()]):
+			continue
+		if _plan_pass(f, {"kind": "trigger", "i": j, "why": "probe"}, false) < 0:
+			tried[key] = true
+			continue
+		if take:
+			tried[key] = true
+		return j
+	return -1
 
 
 ## The doors out of this map the party cannot walk to from where it came in: marked once a visit.
@@ -1966,6 +2255,8 @@ func _probe(f: Node) -> void:
 var _probed := ""
 var _near_checked := ""
 var _ammo_checked := ""
+var _unfit_checked := ""
+var _pills_trip_money := -1   # the money when a trip for pills set out (A02 sells none: not again for nothing)
 
 
 ## Some door known leads into map m (A0M: only a script brings the party there).
@@ -1982,18 +2273,92 @@ func _returnable(m: String) -> bool:
 	return false
 
 
-## A member's gun with fewer than 20 rounds left.
-func _ammo_low(f: Node) -> bool:
+## Weapon w's ammunition: [item code, rounds a single shot takes], or [] for a weapon without.
+func _gun(w: int) -> Array:
 	var tb: Dictionary = SYS.tables()
+	var d: int = tb["weapons"][w]["data_offset"] if w and w < tb["weapons"].size() else 0
+	if not d or not SYS._raw(d + 5) & 15:
+		return []
+	return [(SYS._raw(d + 5) & 15) + 0x11, maxi(1, SYS._raw(d + 7) if SYS._raw(d + 7) else SYS._raw(d + 6))]
+
+
+## Some member of the party can still attack or cast: a weapon without ammunition, rounds for a
+## shot, or a spell it can pay for (the flee rule's test: away only when nobody can fight).
+func _party_can_fight(f: Node, b: Dictionary) -> bool:
+	var party: Array = SYS.party(f.state)
+	for i in party.size():
+		var c: int = party[i]
+		if c < 0 or c > 7 or BM.br_get16(b, i, BM.R.HP) <= 0:
+			continue
+		var g := _gun(f.state.block[SYS.char_off(c) + SYS.C_WEAPON])
+		if f.state.block[SYS.char_off(c) + SYS.C_WEAPON] and (g.is_empty() \
+				or f.state.item_count(int(g[0])) + f.state.item_count(int(g[0]) | 0x100) >= int(g[1])):
+			return true
+		var ch: Dictionary = f._battle._auto_command(b, i, 2)
+		if int(ch["cmd"]) == 4:
+			return true
+	return false
+
+
+## Shop m sells HP pills, or its lists have not been seen yet.
+func _sells_pills(m: String) -> bool:
+	if not _shop_seen.has(m):
+		return true
+	for cat: Dictionary in _shop_seen[m].get("categories", []):
+		if cat.get("sell", false):
+			continue
+		for row: Dictionary in cat.get("rows", []):
+			for code: int in row["codes"]:
+				if code >= 1 and code <= 4:
+					return true
+	return false
+
+
+## Fewer than 3 HP pills held (C5B's battles take two members down between two doors).
+func _pills_low(f: Node) -> bool:
+	return f.state.item_count(1) + f.state.item_count(2) + f.state.item_count(3) + f.state.item_count(4) < 3
+
+
+## A member below half its HP (or down) and no HP pill left to raise it.
+func _pills_out(f: Node) -> bool:
+	for code in [1, 2, 3, 4]:
+		if f.state.item_count(code) > 0:
+			return false
+	for c: int in f.state.party_ids():
+		if _member_hp(f, c) < 0.5:
+			return true
+	return false
+
+
+## Every gunner without rounds for a shot, and nobody in the party holding a weapon without rounds.
+func _no_shot(f: Node) -> bool:
+	var gunners := 0
 	for c: int in f.state.party_ids():
 		if c < 0 or c > 7 or c == 4 or c == 6:
 			continue
 		var w: int = f.state.block[SYS.char_off(c) + SYS.C_WEAPON]
-		var d: int = tb["weapons"][w]["data_offset"] if w and w < tb["weapons"].size() else 0
-		if d and SYS._raw(d + 5) & 15:
-			var ammo: int = (SYS._raw(d + 5) & 15) + 0x11
-			if f.state.item_count(ammo) + f.state.item_count(ammo | 0x100) < 20:
-				return true
+		var g := _gun(w)
+		if w and g.is_empty():
+			return false
+		if not g.is_empty():
+			if f.state.item_count(int(g[0])) + f.state.item_count(int(g[0]) | 0x100) >= int(g[1]):
+				return false
+			gunners += 1
+	return gunners > 0
+
+
+## The gunners' rounds below 10 shots each (they share them).
+func _ammo_low(f: Node) -> bool:
+	var want := {}
+	for c: int in f.state.party_ids():
+		if c < 0 or c > 7 or c == 4 or c == 6:
+			continue
+		var g := _gun(f.state.block[SYS.char_off(c) + SYS.C_WEAPON])
+		if not g.is_empty():
+			want[g[0]] = int(want.get(g[0], 0)) + 10 * int(g[1])
+	for a: int in want:
+		if f.state.item_count(a) + f.state.item_count(a | 0x100) < maxi(20, int(want[a])):
+			return true
 	return false
 
 
@@ -2017,6 +2382,7 @@ var _last_door := []   # [map, trigger] of the last door walked through
 
 func _first_hop(f: Node, to: String) -> int:
 	_probe(f)
+	_ride_goal = to
 	if not _aim.is_empty() and to == _aim[0]:
 		# the walkthrough's door is in another part of that map: the way to that part
 		var ha := _hops(f.map.id, [], _arrived_on, int(_aim[1]), str(_aim[0]))

@@ -441,7 +441,8 @@ func _menu(p: Dictionary) -> void:
 	if win == "slots":
 		_save_done = true
 		if p.get("save", false):
-			_saved = {"step": _step, "map": _map_id(), "talked": _talked.duplicate()}
+			_saved = {"step": _step, "map": _map_id(), "talked": _talked.duplicate(), "var4": _var4(),
+				"walk_map": _walk_map}
 			_say("saved on %s at step %d" % [_map_id(), _step])
 			_want_save = false
 		else:
@@ -542,6 +543,16 @@ func _battle_cmd(p: Dictionary) -> void:
 		await _press("confirm")
 		return
 	_battle_choice = f._battle._auto_command(p["battle"], int(p["idx"]), int(p["attempt"]))
+	var b: Dictionary = p["battle"]
+	if int(_battle_choice["cmd"]) == 2 and int(p["attempt"]) >= 2 and not int(b.get("event", 0)) \
+			and (p["codes"] as Array).has(3):
+		# the attack refused (no ammunition) and no spell: away from an ordinary battle, as a
+		# player would (guarding only lets a poison wear the party down, C50's Solid)
+		_battle_choice = {"cmd": 3, "spell": 0, "item": 0, "target": 0}
+		if not _fleeing:
+			_fleeing = true
+			_counts["fled"] += 1
+			_say("battle: %s cannot attack, the party flees" % str(SYS.party(f.state)[int(p["idx"])]))
 	var want: int = (p["codes"] as Array).find(int(_battle_choice["cmd"]))
 	if want < 0:
 		want = (p["codes"] as Array).find(2)   # defend
@@ -643,7 +654,9 @@ func _field_turn(f: Node) -> void:
 	if (_last_var4 >= 0 and v4 < _last_var4) or _restored:
 		_restored = false
 		var at := -1
-		for pass_m in 2:
+		if not _saved.is_empty() and str(_saved["map"]) == f.map.id and int(_saved.get("var4", v4)) == v4:
+			at = int(_saved["step"])   # the bot's own save (a shop's terminal) was restored
+		for pass_m in (0 if at >= 0 else 2):
 			for h in range(_hist.size() - 1, -1, -1):
 				if int(_hist[h][0]) == v4 and (pass_m == 1 or str(_hist[h][1]) == f.map.id):
 					at = int(_hist[h][2])
@@ -682,7 +695,15 @@ func _field_turn(f: Node) -> void:
 		var near := _hops(f.map.id, SHOPS)
 		if not near.is_empty():
 			_errand = _new_errand(f, int(near[2]) + 8)
+		# the walkthrough goes on on the map its step was played on (the save restored may be a
+		# shop's, C10, off the walkthrough's way)
 		_walk_map = f.map.id
+		for h in range(_hist.size() - 1, -1, -1):
+			if int(_hist[h][2]) == at:
+				_walk_map = str(_hist[h][1])
+				break
+		if not _saved.is_empty() and int(_saved["step"]) == at and str(_saved["map"]) == f.map.id:
+			_walk_map = str(_saved.get("walk_map", _walk_map))
 		_walk_var4 = v4
 		_check_var4 = v4
 		_answers = []
@@ -756,6 +777,13 @@ func _field_turn(f: Node) -> void:
 		var near0 := _hops(f.map.id, SHOPS)
 		if not near0.is_empty():
 			_errand = _new_errand(f, int(near0[2]) + 8)
+	if _errand.is_empty() and _ammo_low(f) and f.state.money() >= 300 and _ammo_checked != _probed_key(f):
+		_probe(f)
+		_ammo_checked = _probed_key(f)
+		var near_a := _hops(f.map.id, SHOPS, _arrived_on)
+		if not near_a.is_empty() and int(near_a[2]) <= 8:
+			_say("ammunition low: to the shops (%s, %d doors)" % [near_a[0], int(near_a[2])])
+			_errand = _new_errand(f, int(near_a[2]) + 2)
 	if _errand.is_empty() and f.map.id == _walk_map and f.state.money() >= _shopped_money + 1000 \
 			and _near_checked != _probed_key(f):
 		_probe(f)
@@ -890,7 +918,7 @@ func _field_turn(f: Node) -> void:
 			if not near_t.is_empty():
 				_say("training: to a save point (%s, %d doors) at levels %s" % [near_t[0], int(near_t[2]), str(_levels(f))])
 				_errand = _new_errand(f, int(near_t[2]) + 2)
-				_errand["save"] = true
+				if not _errand.is_empty(): _errand["save"] = true
 				return
 		if lv < int(_grind["base"]) + int(_grind["gain"]) and int(_grind["trips"]) < 40 \
 				and int(_grind["trips"]) - int(_grind.get("gained", 0)) < 6 \
@@ -911,7 +939,7 @@ func _field_turn(f: Node) -> void:
 		if not near_s.is_empty():
 			_say("to a save point (%s, %d doors)" % [near_s[0], int(near_s[2])])
 			_errand = _new_errand(f, int(near_s[2]) + 2)
-			_errand["save"] = true
+			if not _errand.is_empty(): _errand["save"] = true
 		return   # the walkthrough's steps from there, next turn
 	var st := _route[_step]
 	var n := st.substr(1).to_int()
@@ -1093,6 +1121,9 @@ var _shop_seen := {}   # shop map -> its lists (BotView's "shop"), as seen at it
 ## A shopping trip from here: the shops within maxd doors of it, looked at first unless all were
 ## seen before (phase 1), then visited again to buy (phase 2).
 func _new_errand(f: Node, maxd: int) -> Dictionary:
+	if not _returnable(f.map.id):
+		_say("no shopping from %s: no door known back into it" % f.map.id)
+		return {}
 	var e := {"home": f.map.id, "arr": _arrived_on, "maxd": maxd, "visited": [], "hops": 0, "phase": 2, "to_buy": []}
 	for m: String in SHOPS:
 		var h := _hops(f.map.id, [m], _arrived_on)
@@ -1517,6 +1548,7 @@ func _settle(f: Node) -> void:
 			_in_battle = false
 			_say("battle over on %s: HP %s lv %s money %d" % [g.map.id if g.map else "-", str(_hp(g)), str(_levels(g)),
 				g.state.money()])
+			_fleeing = false
 			if int(g.get_meta("defeats", 0)) > _battle_start:
 				# lost: the game restored its checkpoint (the story may stay where it is)
 				_restored = true
@@ -1538,6 +1570,7 @@ func _settle(f: Node) -> void:
 var _in_battle := false
 var _battle_start := 0
 var _restored := false
+var _fleeing := false
 var _want_save := false   # progress (training) to keep: save at the next save point   # a battle lost, the checkpoint restored: handled on the field
 
 
@@ -1932,6 +1965,36 @@ func _probe(f: Node) -> void:
 
 var _probed := ""
 var _near_checked := ""
+var _ammo_checked := ""
+
+
+## Some door known leads into map m (A0M: only a script brings the party there).
+func _returnable(m: String) -> bool:
+	for id: String in _door_graph():
+		if id == m:
+			continue
+		for e: Array in _door_graph()[id]:
+			if e[1] == m:
+				return true
+	for k: String in _links:
+		if _links[k] == m and not k.begins_with(m + "/"):
+			return true
+	return false
+
+
+## A member's gun with fewer than 20 rounds left.
+func _ammo_low(f: Node) -> bool:
+	var tb: Dictionary = SYS.tables()
+	for c: int in f.state.party_ids():
+		if c < 0 or c > 7 or c == 4 or c == 6:
+			continue
+		var w: int = f.state.block[SYS.char_off(c) + SYS.C_WEAPON]
+		var d: int = tb["weapons"][w]["data_offset"] if w and w < tb["weapons"].size() else 0
+		if d and SYS._raw(d + 5) & 15:
+			var ammo: int = (SYS._raw(d + 5) & 15) + 0x11
+			if f.state.item_count(ammo) + f.state.item_count(ammo | 0x100) < 20:
+				return true
+	return false
 
 
 ## Door k cannot be walked to from where the party came in: this part of the map is learnt again

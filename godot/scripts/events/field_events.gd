@@ -573,7 +573,7 @@ func _menu(items: Array, cursor: int, first := 0) -> int:
 		for ch in texts[i]:
 			screen.layer.put(MessageEngine.cell_pos(win, cx, i), ch, 7)
 			cx += 1 if ch.unicode_at(0) < 0x100 else 2
-	var choices := {"x": win["x"], "y": int(win["y"]) + first}
+	var choices := {"x": win["x"], "y": int(win["y"]) + first, "texts": texts.slice(first)}
 	var sel: int = clampi(cursor, 0, items.size() - 1 - first)
 	var result: int = await screen.choose(choices, items.size() - first, width, sel)
 	close_windows()

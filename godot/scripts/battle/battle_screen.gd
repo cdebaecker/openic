@@ -10,6 +10,7 @@ extends RefCounted
 ##   mode 0: contact with map actor `actor`, 1: builtin 5 ordinary battle (actor = group), 2: event
 ##   battle (actor = event group).
 
+const BotView := preload("res://scripts/dev/bot_view.gd")   # development: read by the bot only
 const BM := preload("res://scripts/battle/battle_model.gd")
 ## What the specials' handlers allow (battle_model.gd _run_command): claws one target, 光身裂気
 ## all, the robot's machine gun all (10 rounds), cannon one, ＭＢＨ all
@@ -120,6 +121,7 @@ func run(mode: int, actor: int) -> String:
 	field.layer.clear()
 	field.leave_battle()
 	if result == "defeat":
+		field.set_meta("defeats", int(field.get_meta("defeats", 0)) + 1)   # (for the dev bot)
 		if SYS.restore_checkpoint(state):
 			field.request_reload()
 		else:
@@ -187,6 +189,7 @@ func command(b: Dictionary, idx: int, attempt: int) -> Dictionary:
 			codes.append(int(data["cmd_codes"][k]))
 			labels.append(_label(k))
 			k += 1
+		BotView.ctx = {"battle": b, "idx": idx, "attempt": attempt, "codes": codes}
 		var pick: int = await _selector(labels)
 		if pick < 0:
 			continue
@@ -622,7 +625,9 @@ func _selector(labels: Array) -> int:
 	var sel := 0
 	ui.reset_input()
 	var last := ui.pointer()
+	var bp := BotView.wait({"kind": "battle_cmd", "n": labels.size(), "sel": sel})
 	while true:
+		bp["sel"] = sel
 		tiles = [[74, Vector2i(592, 80 + 48 * sel)]]
 		await _frame()
 		var p := ui.pointer()
@@ -641,6 +646,7 @@ func _selector(labels: Array) -> int:
 			sel = (sel + 1) % labels.size()
 		elif ui.pressed("confirm") or ui.clicked(MOUSE_BUTTON_LEFT):
 			break
+	BotView.done(bp)
 	tiles = []
 	field.layer.clear_rect(Rect2i(64 + 8 * SELECTOR.position.x - 16, 48 + 16 * SELECTOR.position.y - 16,
 		8 * (SELECTOR.size.x + 4), 16 * (SELECTOR.size.y + 2)))
@@ -665,6 +671,7 @@ func _spell_list(c: int) -> int:
 	if entries.is_empty():
 		return 0
 	await _clear_messages()
+	BotView.ctx = {"list": "spell", "ids": ids}
 	var r: Dictionary = await ui.run_list(_msg, 0, -1, 0, 3, 5, entries)
 	await _clear_messages()
 	var k: int = r["index"]
@@ -685,6 +692,10 @@ func _item_list(c: int) -> int:
 	var top := 0
 	var code := 0
 	while true:
+		var codes: Array = []
+		for x: Dictionary in e[1]:
+			codes.append(int(x["code"]))
+		BotView.ctx = {"list": "item", "codes": codes}
 		var r: Dictionary = await ui.run_list(_msg, 0, at, top, 1, 7, e[0])
 		var k: int = r["index"]
 		if k < 0:
@@ -757,7 +768,10 @@ func _target(b: Dictionary, cands: Array, allowed: int, initial: int) -> int:
 	ui.reset_input()
 	var last := ui.pointer()
 	var result := -1
+	var bp := BotView.wait({"kind": "target", "cands": cands, "allowed": allowed, "k": k, "all": all})
 	while true:
+		bp["k"] = k
+		bp["all"] = all
 		marker = []
 		if (frames / 10) % 2 == 0:
 			for i: int in (cands if all else [cands[k]]):
@@ -787,6 +801,9 @@ func _target(b: Dictionary, cands: Array, allowed: int, initial: int) -> int:
 		elif ui.pressed("cancel") or ui.clicked(MOUSE_BUTTON_RIGHT):
 			break
 		all = _allowed_all(all, allowed)
+		bp["k"] = k
+		bp["all"] = all
+	BotView.done(bp)
 	marker = []
 	return result
 

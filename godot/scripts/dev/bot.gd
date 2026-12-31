@@ -1,0 +1,2022 @@
+extends Node
+## Development: a bot that plays the port as a player does, through the input actions only (the
+## bindings' actions sent with Input.parse_input_event: arrows, confirm, cancel), from the splash
+## and the title's "Start with the opening" to the ending. Nothing is fired, warped, given or
+## skipped: the opening and every cutscene play, every line is clicked through, doors are walked
+## into, battles are fought with the command selector, lists and target cursor.
+## Run: godot --headless --path godot -- --bot [--bot-route=@tools/route/opening.txt+@tools/route/story.txt]
+##   [--bot-out=<dir>] [--bot-speed=<x>] [--bot-no-explore]
+## What the bot may read is what a player sees or knows: the map and the actors on it, the open
+## window and its cursor (scripts/dev/bot_view.gd, published by each input point), the party.
+## What it knows of the story is a walkthrough: the route file (story_route.gd's steps) says which
+## door, person or answer moves the story on; its development shortcuts (lv, gear, give, go, set)
+## are not taken: levels come from fighting.
+## On every map, unless --bot-no-explore, before the walkthrough's next step: it talks to every
+## person once per story chapter (var 4), opens every chest and fights every wandering enemy once
+## per visit (not when the party is weak: then it walks on).
+## Prints "BOT ..." lines; at the end "BOT end ..." with the counts.
+
+const BotView := preload("res://scripts/dev/bot_view.gd")
+const StoryRoute := preload("res://scripts/dev/story_route.gd")
+const GameState := preload("res://scripts/events/game_state.gd")
+const UiCommands := preload("res://scripts/systems/ui_commands.gd")
+const SYS := preload("res://scripts/systems/systems_model.gd")
+const FieldMap := preload("res://scripts/field/field_map.gd")
+const DIRS := [Vector2i(0, -1), Vector2i(1, 0), Vector2i(0, 1), Vector2i(-1, 0)]
+const ARROWS := ["ui_up", "ui_right", "ui_down", "ui_left"]
+## frames without progress before a field goal is given up
+const GIVE_UP := 3000
+## The maps whose people open a shop (builtin 35 service(n), n >= 2; sweep 10's list)
+const SHOPS := ["A02", "B11", "B12", "C10", "C11", "C12", "E10", "E11", "E12", "F10", "F11", "F12", "H21",
+	"I10", "I11", "I12"]
+
+var _main: Node
+var _route: PackedStringArray = []
+var _step := 0
+var _answers: Array = []        # queued answers for the script menus (m steps)
+var _intent := -1               # the command menu item the bot opened it for
+var _menu_key := ""             # topic menus: the next item each time the same menu comes back
+var _menu_pick := 0
+var _held := -1                 # the arrow held (index in ARROWS)
+var _out := "user://bot"
+var _explore := true
+var _from := ""
+var _talked := {}               # "map/actor/var4"
+var _fought := {}               # "map/actor/var4": fought once per story chapter, as the talks
+var _backs := 0                 # walks back to the walkthrough's map for the current step
+var _skipped := {}              # goals given up this visit
+var _visit_map := ""
+var _arrived_on := -1            # the trigger the party arrived on (a door's way back)
+var _hist := []                 # [var4, map, step] at each walkthrough step played
+var _cur_step := 0              # the walkthrough step being played
+var _last_var4 := -1
+var _lost := {}                 # step -> event battles lost there
+var _last_what := ""            # the last _reach's outcome
+var _grind := {}                # training before a lost step: {step, gain, base, trips}
+var _errand := {}               # a walk to the shops: {home, maxd, visited, hops}
+var _shop_first := false
+var _shopped_money := -1        # money when the bot last went shopping
+var _battle_choice := {}
+var _counts := {"talks": 0, "chests": 0, "battles": 0, "won": 0, "lost": 0, "fled": 0, "doors": 0,
+	"gave_up": 0, "frames": 0}
+var _done := false
+var _title_mode := false
+var _shop_plan: Array = []      # {cat, code, qi}: the buys left in the open shop
+var _shop_planned := false
+var _equip_plan: Array = []     # {slot, row, code, char}: equipment bought, to put on
+var _equip_slot := -1
+var _saved := {}                # the bot's state at its last save: {step, map, talked}
+var _save_done := false
+var _heal := {}                 # the pill being used from the ITEM command
+var _heal_tries := 0
+var _check_var4 := -1           # var 4 at the walkthrough's last check
+var _walk_map := ""             # where the walkthrough's last step left the party
+var _walk_var4 := -1
+var _links := {}                # "map/trigger" -> the map it led to (doors walked through, and the way back: the
+                                # trigger a door's arrival is on, to where the party came from)
+var _path: Array = []           # [cell, direction] of the walk being followed
+var _trace := OS.get_environment("BOT_TRACE") != ""
+var _dumped := ""
+var _dumped_flood := ""
+
+
+func _ready() -> void:
+	_main = get_parent()
+	process_mode = Node.PROCESS_MODE_ALWAYS
+	Settings.path = "user://settings_bot.cfg"   # the player's options are not touched
+	Settings.quick_saves = false
+	# the bot's saves (save points) are its own, not the player's
+	UiCommands.SAVE_DIRS = ["user://bot/saves/disk0", "user://bot/saves/user"]
+	UiCommands.QUICK_FILE = "user://bot/saves/quick/QUICK.DAT"
+	for d: String in UiCommands.SAVE_DIRS:
+		DirAccess.make_dir_recursive_absolute(d)
+		DirAccess.remove_absolute(d.path_join("ISV0.DAT"))
+	var speed := 12.0
+	var spec := "@tools/route/opening.txt+@tools/route/story.txt"
+	for arg in OS.get_cmdline_user_args():
+		if arg.begins_with("--bot-route="):
+			spec = arg.trim_prefix("--bot-route=")
+		elif arg.begins_with("--bot-out="):
+			_out = arg.trim_prefix("--bot-out=")
+		elif arg.begins_with("--bot-speed="):
+			# at most 12: faster, a step can carry the party past a door's strip (B22's lift doors
+			# fired under the party's back and left it stuck at the wall)
+			speed = minf(arg.trim_prefix("--bot-speed=").to_float(), 12.0)
+		elif arg == "--bot-no-explore":
+			_explore = false
+		elif arg.begins_with("--bot-from="):
+			_from = arg.trim_prefix("--bot-from=")
+		elif arg == "--bot-shop":
+			_shop_first = true   # development: a shopping trip on the first map, as after a battle lost
+		elif arg == "--bot-doors":
+			# development: every map's direct doors, one line a map, then quit
+			var t0 := Time.get_ticks_msec()
+			DirAccess.make_dir_recursive_absolute(_out)
+			var fa := FileAccess.open(_out.path_join("doors.txt"), FileAccess.WRITE)
+			var gr := _door_graph()
+			for id: String in gr:
+				fa.store_line("%s %s" % [id, " ".join((gr[id] as Array).map(func(d: Array) -> String:
+					return "%d>%s/%d" % d))])
+				var m = FieldMap.load_map(id)
+				fa.store_line("  " + " ".join(m.triggers.map(func(t: Dictionary) -> String:
+					return "(%d,%d,%d,%d,%s,%x)" % [t["x"], t["y"], t["w"], t["h"], _dest(t), t["flags"]])))
+			fa.close()
+			print("BOT doors: %d maps in %d ms" % [gr.size(), Time.get_ticks_msec() - t0])
+			get_tree().quit()
+			return
+	_route = StoryRoute.parse(spec)
+	DirAccess.make_dir_recursive_absolute(_out)
+	_speed = speed
+	Settings.game_speed = speed
+	Settings._apply_speed()
+	if _from != "":
+		# development: on from one of the bot's milestone dumps (the walkthrough from the step
+		# after that dump)
+		_step = _route.find("dump=" + _from.get_file()) + 1
+		_visit_map = "-"
+		_main.show_screen("field", {"block": _from})
+	else:
+		_main.show_screen("splash")
+	await _run()
+	_say("end map %s var4 %d steps %d/%d %s" % [_map_id(), _var4(), _step, _route.size(), JSON.stringify(_counts)])
+	Audio.quit(0)
+
+
+func _say(t: String) -> void:
+	print("BOT ", t)
+
+
+# --- input -----------------------------------------------------------------------------------------
+
+func _send(action: String, on: bool) -> void:
+	var e := InputEventAction.new()
+	e.action = action
+	e.pressed = on
+	Input.parse_input_event(e)
+
+
+func _frames(n: int) -> void:
+	for i in n:
+		await get_tree().process_frame
+		_counts["frames"] += 1
+
+
+func _press(action: String) -> void:
+	_hold(-1)
+	_send(action, true)
+	await _frames(2)
+	_send(action, false)
+	await _frames(3)
+
+
+var _speed := 1.0
+var _slowed := false
+
+
+func _slow(on: bool) -> void:
+	if on == _slowed:
+		return
+	_slowed = on
+	Settings.game_speed = 1.0 if on else _speed
+	Settings._apply_speed()
+
+
+func _trigger_near(f: Node, x: int, y: int, r: int) -> bool:
+	for t: Dictionary in f.map.triggers:
+		var tx: int = t["x"]
+		var ty: int = t["y"]
+		if x + 1 >= tx - r and x <= tx + int(t["w"]) + r and y >= ty - r and y <= ty + int(t["h"]) + r:
+			return true
+	return false
+
+
+func _hold(d: int) -> void:
+	if d >= 0:
+		var f := _field()
+		if f != null and f.map != null:
+			var ld = f.field.act[0]
+			_slow(_trigger_near(f, ld.x, ld.y, 4))
+	if d == _held:
+		return
+	if _held >= 0:
+		_send(ARROWS[_held], false)
+	_held = d
+	if d >= 0:
+		_send(ARROWS[d], true)
+
+
+# --- what is on screen ---------------------------------------------------------------------------------
+
+func _screen() -> Node:
+	var s: Node = _main._screen
+	return s if s != null and is_instance_valid(s) else null
+
+
+func _screen_name() -> String:
+	var s := _screen()
+	return s.get_script().resource_path.get_file().get_basename() if s != null else ""
+
+
+func _field() -> Node:
+	var s := _screen()
+	return s if s != null and _screen_name() == "field" else null
+
+
+func _map_id() -> String:
+	var f := _field()
+	return f.map.id if f != null and f.map != null else "-"
+
+
+func _var4() -> int:
+	var f := _field()
+	return f.state.get_var16(4) if f != null and f.state.block.size() > 8 else -1
+
+
+## The player has the field: nothing runs, nothing waits for an answer.
+func _free(f: Node) -> bool:
+	return f.map != null and not f._busy and not f._waiting and f._battle == null and not f.ended \
+		and BotView.point.is_empty() and not f.events.busy
+
+
+# --- the main loop -------------------------------------------------------------------------------------
+
+## Every map's direct doors (a destination and flags bit 7 clear): map -> [[trigger, dest, arrival
+## trigger], ...]. Read once from the map files, as the walk between maps needs them.
+var _graph := {}
+func _door_graph() -> Dictionary:
+	if not _graph.is_empty():
+		return _graph
+	for id: String in FieldMap.map_ids():
+		var m = FieldMap.load_map(id)
+		var l := []
+		if m != null:
+			for k in m.triggers.size():
+				var t: Dictionary = m.triggers[k]
+				if _dest(t) != "" and not (int(t["flags"]) & 0x80):
+					l.append([k, _dest(t), (int(t["flags"]) & 0xff) - 1])
+				elif _dest(t) == id or _dest(t) == "---":
+					l.append([k, id, -2])   # a script door within the map (B22 t2 / t3, B20's elevators)
+		_graph[id] = l
+	return _graph
+
+
+func _run() -> void:
+	var idle := 0
+	while not _done:
+		await _frames(1)
+		var p: Dictionary = BotView.point
+		if not p.is_empty():
+			_hold(-1)
+			await _answer(p)
+			idle = 0
+			continue
+		match _screen_name():
+			"splash":
+				await _press("confirm")
+			"title":
+				if _visit_map != "":
+					# a game over: back to the last save point, as a player would
+					_counts["lost"] += 1
+					if _saved.is_empty() or _counts["lost"] > 30:
+						_say("FAIL game over on %s, step %d, %s" % [_visit_map, _step,
+							"no save yet" if _saved.is_empty() else "too many"])
+						return
+					_say("game over on %s: continue from the save on %s (step %d)" % [_visit_map, _saved["map"], _saved["step"]])
+					_visit_map = ""
+				await _title()
+			"options":
+				await _press("cancel")
+			"cutscene":
+				pass   # the opening and the ending play to their end
+			"field":
+				var f := _field()
+				if f.ended:
+					_say("ending reached at step %d (map %s)" % [_step, _map_id()])
+					await _watch_ending()
+					return
+				if _free(f):
+					idle = 0
+					await _field_turn(f)
+				else:
+					idle += 1
+			"missing_data":
+				_say("FAIL no game data")
+				return
+		if idle > 200000:
+			_say("FAIL stuck: the field has been busy for 200000 frames")
+			return
+
+
+## After builtin 5(99) the ending plays; the bot lets it play to the title.
+func _watch_ending() -> void:
+	var n := 0
+	while _screen_name() != "title" and n < 400000:
+		await _frames(1)
+		n += 1
+		if not BotView.point.is_empty():
+			await _press("confirm")
+	_say("ending watched (%d frames), back on the %s" % [n, _screen_name()])
+
+
+func _title() -> void:
+	var t: Node = _screen()
+	if t._items.is_empty():
+		return
+	var want := "mode_original" if t._items == t.MODE_ITEMS else "continue" if not _saved.is_empty() else "opening"
+	var i := -1
+	for k in t._items.size():
+		if t._items[k][2] == want:
+			i = k
+	if i < 0:
+		return
+	var n := 0
+	while t._selected != i and n < 20:
+		await _press("ui_down")
+		n += 1
+	await _press("confirm")
+	await _frames(10)
+
+
+# --- answering the game --------------------------------------------------------------------------------
+
+func _answer(p: Dictionary) -> void:
+	match str(p["kind"]):
+		"click":
+			await _press("confirm")
+		"choose":
+			await _pick_rows(p, _choose_answer(p))
+		"menu":
+			await _menu(p)
+		"list":
+			await _list(p)
+		"battle_cmd":
+			await _battle_cmd(p)
+		"target":
+			await _target(p)
+		_:
+			await _press("cancel")
+
+
+## Script menus (VM builtin 24, yes / no prompts): the walkthrough's queued answer, else the first
+## item, and the next item each time the same menu comes back (topic menus: every topic is asked).
+func _choose_answer(p: Dictionary) -> int:
+	if not _answers.is_empty():
+		_menu_key = ""
+		var a := clampi(int(_answers.pop_front()), 0, int(p["n"]) - 1)
+		_say("menu (script, %d items): the walkthrough's answer %d" % [int(p["n"]), a])
+		return a
+	if _want_save:
+		var texts: Array = p.get("texts", [])
+		for i in texts.size():
+			var t := str(texts[i]).to_upper()
+			if t.contains("SAVE") or t.contains("ＳＡＶＥ") or t.contains("セーブ"):
+				_say("menu (script, %d items): %s, to save" % [int(p["n"]), str(texts[i])])
+				return i
+	var key: String = p.get("key", "")
+	_menu_pick = (_menu_pick + 1) % int(p["n"]) if key == _menu_key else 0
+	_menu_key = key
+	return _menu_pick
+
+
+## Up / down until the cursor (p.sel, live) is on item `want`, then confirm.
+func _pick_rows(p: Dictionary, want: int) -> void:
+	var n := 0
+	var serial: int = p["serial"]
+	while BotView.point.get("serial", -1) == serial and int(p["sel"]) != want and n < 60:
+		await _press("ui_down" if int(p["sel"]) < want or int(p["sel"]) < 0 else "ui_up")
+		n += 1
+	if BotView.point.get("serial", -1) == serial:
+		await _press("confirm")
+
+
+func _menu(p: Dictionary) -> void:
+	var win: String = p.get("win", "")
+	if not _answers.is_empty() and win not in ["command", "charsel", "equipHead", "shopQty", "confirm", "load", "slots"]:
+		var a := int(_answers.pop_front())
+		_say("menu %s: the walkthrough's answer %d" % [win, a])
+		await _pick_rows(p, a)
+		return
+	if win == "command" and _intent >= 0:
+		var want := _intent
+		_intent = -1
+		await _pick_rows(p, want)
+		return
+	if win == "charsel" and not _heal.is_empty():
+		# ITEM > use: the next member below 80 % HP (90 % before a step lost) while the pills last
+		var f := _field()
+		var party: Array = f.state.party_ids()
+		var who := -1
+		if f.state.item_count(int(_heal["code"])) > 0:
+			for slot in party.size():
+				if _member_hp(f, int(party[slot])) < float(_heal.get("below", 0.8)):
+					who = slot
+					break
+		if who < 0:
+			_heal = {}
+			await _press("cancel")
+		else:
+			await _pick_rows(p, who)
+		return
+	if win == "charsel":
+		# EQUIP: the member of the next planned change, else done
+		if _equip_plan.is_empty():
+			await _press("cancel")
+		else:
+			_equip_slot = int(_equip_plan[0]["slot"])
+			await _pick_rows(p, _equip_slot)
+		return
+	if win == "equipHead":
+		if _equip_plan.is_empty() or _equip_plan[0]["slot"] != _equip_slot:
+			await _press("cancel")
+		else:
+			await _pick_rows(p, int(_equip_plan[0]["row"]))
+		return
+	if win == "load":
+		# a save point (save) or the title's Continue (load): disk 1's slot 0, once
+		if _save_done and not (p.get("save", false) and _want_save):
+			await _press("cancel")
+		else:
+			await _pick_rows(p, 1)
+		return
+	if win == "slots":
+		_save_done = true
+		if p.get("save", false):
+			_saved = {"step": _step, "map": _map_id(), "talked": _talked.duplicate()}
+			_say("saved on %s at step %d" % [_map_id(), _step])
+			_want_save = false
+		else:
+			_step = int(_saved["step"])
+			_talked = _saved["talked"].duplicate()
+			_answers = []
+		await _pick_rows(p, 0)
+		return
+	if win == "shopQty" and not _shop_plan.is_empty():
+		await _pick_rows(p, int(_shop_plan[0]["qi"]))
+		return
+	if win == "confirm" and not _shop_plan.is_empty():
+		var it: Dictionary = _shop_plan.pop_front()
+		_say("shop: buy %s x%d (%d HD of %d)" % [_item_name(int(it["code"])), SYS.QUANTITIES[int(it["qi"])],
+			SYS.item_price(int(it["code"])) * SYS.QUANTITIES[int(it["qi"])], _field().state.money()])
+		await _pick_rows(p, 0)
+		return
+	_say("menu %s (%d items) not handled: cancelled" % [win, int(p["count"])])
+	await _press("cancel")
+
+
+func _list(p: Dictionary) -> void:
+	var want := -1
+	var win: String = p.get("win", "")
+	if not _answers.is_empty() and not p.has("list") and _shop_plan.is_empty() and _heal.is_empty() \
+			and win not in ["equipList", "itemCmd", "itemList", "shopList"]:
+		# the walkthrough's answer (the terminal's lists, ...)
+		want = int(_answers.pop_front())
+		_say("list %s: the walkthrough's answer %d" % [win, want])
+	elif win == "shopCat" and p.has("shop"):
+		if not _shop_planned:
+			_shop_planned = true
+			_plan_shopping(p["shop"])
+		want = int(_shop_plan[0]["cat"]) if not _shop_plan.is_empty() else -1
+		if want < 0:
+			await _press("cancel")
+			return
+	elif win == "shopList" and p.has("codes"):
+		if _shop_plan.is_empty() or (p["codes"] as Array).find(int(_shop_plan[0]["code"])) < 0:
+			await _press("cancel")   # this category's buys are done
+			return
+		want = (p["codes"] as Array).find(int(_shop_plan[0]["code"]))
+	elif win == "itemCmd":
+		if _heal.is_empty():
+			await _press("cancel")
+			return
+		want = 0   # use
+	elif win == "itemList" and p.has("codes"):
+		want = (p["codes"] as Array).find(int(_heal.get("code", -1)))
+		if want < 0:
+			_heal = {}
+			await _press("cancel")
+			return
+		_say("heal: %s" % _item_name(int(_heal["code"])))
+	elif win == "equipList" and p.has("cands"):
+		var it: Dictionary = _equip_plan.pop_front()
+		var cands: Array = p["cands"]
+		for k in cands.size():
+			if int(cands[k]["code"]) == int(it["code"]):
+				want = k
+		if want >= 0:
+			_say("equip: %s on %s" % [_item_name(int(it["code"])), _char_name(int(it["char"]))])
+	elif p.get("list", "") == "spell":
+		want = (p["ids"] as Array).find(int(_battle_choice.get("spell", 0)))
+	elif p.get("list", "") == "item":
+		want = (p["codes"] as Array).find(int(_battle_choice.get("item", 0)))
+	if want < 0:
+		_say("list %s (%d items) not handled: cancelled" % [p.get("list", p.get("win", "")), int(p["total"])])
+		await _press("cancel")
+		return
+	var cols: int = p["cols"]
+	var serial: int = p["serial"]
+	var n := 0
+	while BotView.point.get("serial", -1) == serial and n < 200:
+		var cur: int = int(p["top"]) * cols + int(p["sel"]) if int(p["sel"]) >= 0 else -1
+		if cur == want:
+			await _press("confirm")
+			return
+		if cur < 0 or want / cols > cur / cols:
+			await _press("ui_down")
+		elif want / cols < cur / cols:
+			await _press("ui_up")
+		elif want % cols > cur % cols:
+			await _press("ui_right")
+		else:
+			await _press("ui_left")
+		n += 1
+
+
+# --- battles -------------------------------------------------------------------------------------------
+
+## The decision is the one the unattended route makes (battle_screen._auto_command: the first enemy
+## the attack can reach, a pill below 40 % HP, the costliest offensive spell when the attack is
+## refused); the bot then gives it through the selector, the list and the target cursor.
+func _battle_cmd(p: Dictionary) -> void:
+	var f := _field()
+	if f == null or f._battle == null or not p.has("battle"):
+		await _press("confirm")
+		return
+	_battle_choice = f._battle._auto_command(p["battle"], int(p["idx"]), int(p["attempt"]))
+	var want: int = (p["codes"] as Array).find(int(_battle_choice["cmd"]))
+	if want < 0:
+		want = (p["codes"] as Array).find(2)   # defend
+	await _pick_rows(p, maxi(want, 0))
+
+
+func _target(p: Dictionary) -> void:
+	var t: int = int(_battle_choice.get("target", 0))
+	var cands: Array = p["cands"]
+	var serial: int = p["serial"]
+	var all := (t & 0x80) != 0
+	var k := cands.find(t & 0x7f)
+	if k < 0:
+		k = 0
+	var n := 0
+	while BotView.point.get("serial", -1) == serial and n < 40:
+		if bool(p["all"]) != all:
+			await _press("ui_up" if all else "ui_down")
+			if bool(p["all"]) != all:
+				break   # not allowed: the cursor keeps its mode
+		elif not all and int(p["k"]) != k:
+			await _press("ui_right")
+		else:
+			break
+		n += 1
+	if BotView.point.get("serial", -1) == serial:
+		await _press("confirm")
+
+
+# --- the field -------------------------------------------------------------------------------------------
+
+## One decision with the field free: the walkthrough's checks and answers, then this map's people,
+## chests and enemies, then the walkthrough's next walk.
+func _write_block(f: Node, path: String) -> void:
+	var fa := FileAccess.open(path, FileAccess.WRITE)
+	if fa != null:
+		var pb: PackedByteArray = f.party_actor_bytes()   # also writes the map id and view
+		var block: PackedByteArray = f.state.block.duplicate()
+		for k in pb.size():
+			block[GameState.OFF_PARTY_POS + k] = pb[k]
+		fa.store_buffer(block)
+
+
+func _field_turn(f: Node) -> void:
+	_shop_planned = false
+	_shop_plan = []
+	_save_done = false
+	_menu_key = ""   # a menu met again in a later script starts from its first item again (yes)
+	if not _equip_plan.is_empty():
+		_intent = 2   # EQUIP
+		await _press("btn_return")
+		await _settle(f)
+		_equip_plan = []
+		return
+	# a member below half HP: pills from the ITEM command (below 90 % before a step that lost a
+	# battle: the party goes into it whole)
+	var before_lost := _grind.is_empty() and _lost.keys().any(func(k: int) -> bool: return k >= _step and k - _step <= 4)
+	var code := _heal_code(f, 0.9 if before_lost else 0.5)
+	if code and _heal_tries < 3:
+		_heal_tries += 1
+		_heal = {"code": code, "below": 0.9 if before_lost else 0.8}
+		_intent = 1   # ITEM
+		await _press("btn_return")
+		await _settle(f)
+		_heal = {}
+		return
+	if not code:
+		_heal_tries = 0
+	if f.map.id != _visit_map:
+		if not _grind.is_empty():
+			# training: the map's enemies are back (they come back on each entry)
+			for k in _fought.keys():
+				if str(k).begins_with(f.map.id + "/"):
+					_fought.erase(k)
+		if _visit_map != "" and f.field.last_trigger >= 0:
+			var rk := "%s/%d" % [f.map.id, f.field.last_trigger]
+			if not _links.has(rk):
+				_links[rk] = _visit_map
+		if not _errand.is_empty() and SHOPS.has(f.map.id):
+			# shopping: its people are talked to again (the shopkeeper opens the shop)
+			for k in _talked.keys():
+				if str(k).begins_with(f.map.id + "/"):
+					_talked.erase(k)
+		_visit_map = f.map.id
+		_arrived_on = f.field.last_trigger
+		if _arrived_on < 0 and _last_door.size() == 2:
+			# arrived beside the trigger, not on it (B54 -> B20): the door's arrival trigger
+			for e in _door_graph().get(_last_door[0], []):
+				if int(e[0]) == int(_last_door[1]) and e[1] == f.map.id and int(e[2]) >= 0:
+					_arrived_on = int(e[2])
+		_inner_used = {}
+		_probed = ""
+		_skipped = {}
+		_say("on %s (t%d) var4 %d party %s lv %s HP %s money %d" % [f.map.id, _arrived_on, _var4(),
+			str(f.state.party_ids()), str(_levels(f)), str(_hp(f)), f.state.money()])
+	# the story went back: an event battle lost, the game restored its checkpoint (memory). Back to
+	# the walkthrough's step at that point; the step that lost is played again after training
+	var v4 := _var4()
+	if (_last_var4 >= 0 and v4 < _last_var4) or _restored:
+		_restored = false
+		var at := -1
+		for pass_m in 2:
+			for h in range(_hist.size() - 1, -1, -1):
+				if int(_hist[h][0]) == v4 and (pass_m == 1 or str(_hist[h][1]) == f.map.id):
+					at = int(_hist[h][2])
+					break
+			if at >= 0:
+				break
+		if at < 0:
+			_say("FAIL the story went back to %d on %s: no walkthrough step there" % [v4, f.map.id])
+			_done = true
+			return
+		_lost[_cur_step] = int(_lost.get(_cur_step, 0)) + 1
+		_counts["lost"] += 1
+		_say("lost at step %d (%s), the game back at var4 %d on %s: walkthrough from step %d, training %d levels first" % [
+			_cur_step, _route[_cur_step], v4, f.map.id, at, 3 * int(_lost[_cur_step])])
+		if int(_lost[_cur_step]) > 10:
+			_say("FAIL lost step %d %d times" % [_cur_step, _lost[_cur_step]])
+			_done = true
+			return
+		# the training is done where the party came onto the losing step's map (its way out reachable),
+		# not at the step itself (an elevator or a hall may have cut it off by then)
+		# (the step after the last one played on another map: a menu answer or a check before the
+		# map's first walk is part of it)
+		var gs := at
+		var lm := ""
+		for h in range(_hist.size() - 1, -1, -1):
+			if int(_hist[h][2]) > _cur_step:
+				continue
+			if lm == "":
+				lm = str(_hist[h][1])
+			elif str(_hist[h][1]) != lm or int(_hist[h][2]) < at:
+				gs = maxi(at, int(_hist[h][2]) + 1)
+				break
+		_grind = {"step": gs, "gain": 3 * int(_lost[_cur_step]), "trips": 0}
+		_step = at
+		_probe(f)
+		var near := _hops(f.map.id, SHOPS)
+		if not near.is_empty():
+			_errand = _new_errand(f, int(near[2]) + 8)
+		_walk_map = f.map.id
+		_walk_var4 = v4
+		_check_var4 = v4
+		_answers = []
+		_fought = {}
+	_last_var4 = v4
+	if _explore:
+		var g := _next_goal(f)
+		if not g.is_empty():
+			await _reach(f, g)
+			return
+	# the story moved on by itself (a person talked to while exploring ran the walkthrough's next
+	# scene): on to the walkthrough's check of that point
+	if _var4() != _check_var4:
+		var checks := 0
+		for j in range(_step, _route.size()):
+			if _route[j].begins_with("var4="):
+				if _route[j].substr(5).to_int() == _var4():
+					if j > _step:
+						_say("the story is at %d already: walkthrough steps %d-%d skipped (%s)" % [_var4(), _step, j - 1,
+							" ".join(_route.slice(_step, j))])
+					_step = j
+					break
+				checks += 1
+				if checks >= 3:
+					break
+	# the steps that need no walking
+	while _step < _route.size():
+		var st := _route[_step]
+		if not _grind.is_empty() and _step >= int(_grind["step"]):
+			break   # the training first (a menu's answer is for after it)
+		if st.begins_with("m") and st.length() > 1 and st[1].is_valid_int():
+			for a in st.substr(1).split("."):
+				_answers.append(a.to_int())
+		elif st.begins_with("map="):
+			if f.map.id != st.substr(4):
+				_say("FAIL step %d expects map %s, on %s" % [_step, st.substr(4), f.map.id])
+				_done = true
+				return
+		elif st.begins_with("var") and st.contains("="):
+			var kv := st.substr(3).split("=")
+			if f.state.get_var16(kv[0].to_int()) != kv[1].to_int():
+				_say("FAIL step %d expects %s, have %d" % [_step, st, f.state.get_var16(kv[0].to_int())])
+				_done = true
+				return
+			if kv[0] == "4":
+				_check_var4 = kv[1].to_int()
+		elif st.begins_with("dump="):
+			var path := st.substr(5)
+			if path.is_relative_path():
+				path = _out.path_join(path)
+			_write_block(f, path)
+		elif _cheat(st):
+			_say("step %d %s: a development shortcut, not taken" % [_step, st])
+		else:
+			break
+		_step += 1
+	if _step >= _route.size():
+		_say("walkthrough done on %s" % f.map.id)
+		_done = true
+		return
+	# off the walkthrough's map (a door crossed on the way, a scene that moved the party) with the
+	# story where it was: back through a door known to lead there
+	if _var4() != _walk_var4 or _walk_map == "":
+		_walk_map = f.map.id
+		_walk_var4 = _var4()
+	# shopping: a shop next to the walkthrough's map with money earned since the last visit, or the
+	# nearest shops after an event battle lost
+	if _shop_first:
+		_shop_first = false
+		_probe(f)
+		var near0 := _hops(f.map.id, SHOPS)
+		if not near0.is_empty():
+			_errand = _new_errand(f, int(near0[2]) + 8)
+	if _errand.is_empty() and f.map.id == _walk_map and f.state.money() >= _shopped_money + 1000 \
+			and _near_checked != _probed_key(f):
+		_probe(f)
+		_near_checked = _probed_key(f)   # once a visit (and part of the map)
+		var near := _hops(f.map.id, SHOPS, _arrived_on)
+		if not near.is_empty() and int(near[2]) <= 1:
+			_errand = _new_errand(f, 1)
+	if not _errand.is_empty():
+		if SHOPS.has(f.map.id) and not (_errand["visited"] as Array).has(f.map.id):
+			# the counter: a scripted spot (B11 t1: "Welcome.", service(2)), each once
+			var done: Dictionary = _errand.get_or_add("spots", {})
+			for k in f.map.triggers.size():
+				var sk := "%s/%d" % [f.map.id, k]
+				if _dest(f.map.triggers[k]) == "" and not done.has(sk):
+					done[sk] = true
+					await _reach(f, {"kind": "trigger", "i": k, "why": "shop counter"})
+					return
+			if _want_save and int(_errand.get("phase", 2)) == 2:
+				for j in range(3, f.events.n_actors):
+					var ak := "%s/a%d" % [f.map.id, j]
+					var a = f.field.act[j]
+					if not done.has(ak) and (a.flags & 0x80) and a.visible == 0x80 and _want_save:
+						done[ak] = true
+						await _reach(f, {"kind": "actor", "i": j, "why": "save point?"})
+						return
+			(_errand["visited"] as Array).append(f.map.id)
+			_shopped_money = f.state.money()
+		var pool: Array = SHOPS if int(_errand["phase"]) == 1 else _errand["to_buy"]
+		var left := [] if _errand.has("home_only") else \
+			pool.filter(func(m: String) -> bool: return not (_errand["visited"] as Array).has(m))
+		_probe(f)
+		var to := _hops(f.map.id, left, _arrived_on)
+		var goal := ""
+		if not to.is_empty():
+			var from_home := _hops(_errand["home"], [to[0]], int(_errand["arr"]))
+			if not from_home.is_empty() and int(from_home[2]) <= int(_errand["maxd"]):
+				goal = to[0]
+		elif int(_errand["phase"]) == 1 and not (_errand["visited"] as Array).is_empty() and not _errand.has("home_only"):
+			# every shop looked at: back to them to buy
+			_errand["phase"] = 2
+			_errand["to_buy"] = (_errand["visited"] as Array).duplicate()
+			_errand["visited"] = []
+			_errand["spots"] = {}
+			_say("shopping: the lists of %s seen, %d HD" % [", ".join(_errand["to_buy"]), f.state.money()])
+			return
+		elif f.map.id != _errand["home"]:
+			goal = _errand["home"]
+		elif int(_errand["arr"]) >= 0 and not _region_of(f.map.id, _arrived_on).is_empty() \
+				and not _region_of(f.map.id, _arrived_on).has(int(_errand["arr"])):
+			# home, but in another part of it (B22's lower floor): a door within the map
+			for e in _edges(f.map.id, _arrived_on):
+				if e[1] == f.map.id and int(_errand["hops"]) < 60:
+					_errand["hops"] = int(_errand["hops"]) + 1
+					await _reach(f, {"kind": "trigger", "i": int(e[0]), "why": "shopping (home's other part)"})
+					return
+		_errand["hops"] = int(_errand["hops"]) + 1
+		# the same place a third time: a way that loops (B53's card room and B5X's hatch room are
+		# closed off until the story goes on)
+		var seen: Dictionary = _errand.get_or_add("seen", {})
+		var here_key := "%s/%d" % [f.map.id, _arrived_on]
+		seen[here_key] = int(seen.get(here_key, 0)) + 1
+		if int(seen[here_key]) > 3 and goal != _errand["home"]:
+			_say("shopping: %s again, no way out of here" % here_key)
+			goal = _errand["home"] if f.map.id != _errand["home"] else ""
+			_errand["home_only"] = true
+		if goal == "" or int(_errand["hops"]) > 60:
+			if not (_errand["visited"] as Array).is_empty() or int(_errand["hops"]) > 1:
+				_say("shopping done (%s), back on %s with %d HD" % [", ".join(_errand["visited"]), f.map.id, f.state.money()])
+			_errand = {}
+			_shopped_money = f.state.money()   # not again before more is earned
+		else:
+			var k := _first_hop(f, goal)
+			if k < 0:
+				_say("shopping: no way from %s to %s" % [f.map.id, goal])
+				_errand = {}
+				_shopped_money = f.state.money()
+			else:
+				_backs = 0
+				await _reach(f, {"kind": "trigger", "i": k, "why": "shopping (to %s)" % goal})
+				if _last_what.begins_with("NO PATH"):
+					_no_way(f, k)   # another way next turn
+				return
+	if f.map.id != _walk_map:
+		var back := _first_hop(f, _walk_map)
+		_backs += 1
+		if _backs > 12:
+			_say("FAIL taken off the walkthrough's map %s 12 times at step %d" % [_walk_map, _step])
+			_done = true
+			return
+		if back < 0:
+			_say("FAIL on %s, the walkthrough is on %s: no known door back" % [f.map.id, _walk_map])
+			_done = true
+			return
+		await _reach(f, {"kind": "trigger", "i": back, "why": "back to " + _walk_map})
+		return
+	# training before a step that lost: the enemies here, then out and in again (they come back)
+	if not _grind.is_empty() and _step >= int(_grind["step"]):
+		var lv := 0
+		for l in _levels(f):
+			lv += int(l)
+		if not _grind.has("base"):
+			_grind["base"] = lv
+			# the money earned since the last shops: spent first (the checkpoint took back what
+			# was bought before the battle lost, not what was earned since)
+			if f.state.money() >= _shopped_money + 1000 and _errand.is_empty():
+				_probe(f)
+				var near := _hops(f.map.id, SHOPS, _arrived_on)
+				if not near.is_empty():
+					_errand = _new_errand(f, int(near[2]) + 8)
+					_say("shopping before step %d with %d HD" % [_step, f.state.money()])
+					return
+		var xp := 0
+		for c: int in f.state.party_ids():
+			if c >= 0 and c <= 7:
+				var o: int = SYS.char_off(c)
+				xp += f.state.block[o] | (f.state.block[o + 1] << 8) | (f.state.block[o + 2] << 16)
+		if xp > int(_grind.get("xp", xp)):
+			_grind["gained"] = int(_grind["trips"])
+		_grind["xp"] = xp
+		if lv > int(_grind.get("lv", lv)):
+			_grind["saved_lv"] = int(_grind.get("saved_lv", int(_grind["base"])))
+		_grind["lv"] = lv
+		# every 8 trips with a level more than at the last save: to a save point and back (a battle
+		# lost would take the training back to the checkpoint)
+		if int(_grind["trips"]) > 0 and int(_grind["trips"]) % 8 == 0 and lv > int(_grind.get("saved_lv", int(_grind["base"]))) \
+				and _errand.is_empty() and int(_grind.get("save_trip", -1)) != int(_grind["trips"]):
+			_grind["save_trip"] = int(_grind["trips"])
+			_grind["saved_lv"] = lv
+			_want_save = true
+			_probe(f)
+			var near_t := _hops(f.map.id, SHOPS, _arrived_on)
+			if not near_t.is_empty():
+				_say("training: to a save point (%s, %d doors) at levels %s" % [near_t[0], int(near_t[2]), str(_levels(f))])
+				_errand = _new_errand(f, int(near_t[2]) + 2)
+				_errand["save"] = true
+				return
+		if lv < int(_grind["base"]) + int(_grind["gain"]) and int(_grind["trips"]) < 40 \
+				and int(_grind["trips"]) - int(_grind.get("gained", 0)) < 6 \
+				and _arrived_on >= 0 and _arrived_on < f.map.triggers.size() and _dest(f.map.triggers[_arrived_on]) != "":
+			_grind["trips"] = int(_grind["trips"]) + 1
+			_backs = 0   # the trips back in are the training's, not a walk taken off the map
+			await _reach(f, {"kind": "trigger", "i": _arrived_on, "why": "training (lv %d of %d): out" % [lv,
+				int(_grind["base"]) + int(_grind["gain"])]})
+			if not _last_what.begins_with("NO PATH"):
+				return
+		_say("training done before step %d: levels %s (%d trips)" % [_step, str(_levels(f)), int(_grind["trips"])])
+		_grind = {}
+		# kept by a save (a lost battle restores the last save or checkpoint): the shops' SIVA
+		# terminals ("Exit / SAVE / District info / SIVA Net"), the money spent on the way
+		_want_save = true
+		_probe(f)
+		var near_s := _hops(f.map.id, SHOPS, _arrived_on)
+		if not near_s.is_empty():
+			_say("to a save point (%s, %d doors)" % [near_s[0], int(near_s[2])])
+			_errand = _new_errand(f, int(near_s[2]) + 2)
+			_errand["save"] = true
+		return   # the walkthrough's steps from there, next turn
+	var st := _route[_step]
+	var n := st.substr(1).to_int()
+	_hist.append([_var4(), f.map.id, _step])
+	_cur_step = _step
+	_step += 1
+	match st[0]:
+		"t":
+			if n >= f.map.triggers.size():
+				_say("FAIL step %s: %s has no such trigger" % [st, f.map.id])
+				_done = true
+				return
+			await _reach(f, {"kind": "trigger", "i": n, "why": "walkthrough " + st})
+		"a", "W":
+			await _reach(f, {"kind": "actor", "i": n, "why": "walkthrough " + st})
+		"o":
+			await _reach(f, {"kind": "actor", "i": n, "why": "walkthrough " + st})
+		"c":
+			_say("walkthrough %s: the command menu, item %d" % [st, n])
+			_intent = n
+			await _press("btn_return")   # Return on the field: the command menu
+			await _settle(f)
+		"w":
+			await _frames(n)
+		_:
+			_say("WARN unknown step " + st)
+
+
+# --- shops and equipment ------------------------------------------------------------------------------
+
+## What to buy in this shop, from the lists of the shops seen (as a player reads them, prices
+## included): the money is shared out among the members, weapons first, then body armour (each
+## member the best that its share pays for, then the rest raises them in turn), a gun with 20 rounds
+## of its ammunition; then ammunition and healing pills. What another shop of the trip sells is
+## bought there. On a trip's first look at shops not seen yet, nothing is bought (they are all looked
+## at first). The equipping follows on the field.
+func _plan_shopping(shop: Dictionary) -> void:
+	var f := _field()
+	var st: GameState = f.state
+	_shop_seen[f.map.id] = shop
+	_shop_plan = []
+	if int(_errand.get("phase", 2)) == 1:
+		_say("shop: %d HD, looking at the lists" % st.money())
+		return
+	var money: int = st.money()
+	var tb: Dictionary = SYS.tables()
+	var sources := {}
+	for m: String in _errand.get("to_buy", []):
+		if _shop_seen.has(m) and not (_errand["visited"] as Array).has(m):
+			sources[m] = _shop_seen[m]
+	sources[f.map.id] = shop
+	var sold := {}   # code -> [map, category index]; this shop's first
+	for m: String in sources:
+		var cats: Array = sources[m]["categories"]
+		for k in cats.size():
+			if cats[k].get("sell", false):
+				continue
+			for row: Dictionary in cats[k].get("rows", []):
+				for code: int in row["codes"]:
+					if code & 0xff and (not sold.has(code) or m == f.map.id):
+						sold[code] = [m, k]
+	var party: Array = st.party_ids()
+	var buys := []   # {code, slot, row, char} or {code, qi}
+	var reserved := 0   # set aside for a new gun's first rounds
+	for row in [0, 1]:
+		# the members this row is for, and what is better than theirs: [code, power, cost]
+		var needs := []
+		for slot in party.size():
+			var c: int = party[slot]
+			if c == 4 or c == 6 or c > 7 or (row == 1 and c == 5):
+				continue
+			var o: int = SYS.char_off(c)
+			var cur: int = _power(row, st.block[o + (SYS.C_WEAPON if row == 0 else SYS.C_ARMOUR)])
+			var opts := []
+			for code: int in sold:
+				if (code >> 8) != 2 + row:
+					continue
+				var idx: int = code & 0xff
+				var cost: int = SYS.item_price(code)
+				if row == 0:
+					var d: int = tb["weapons"][idx]["data_offset"] if idx < tb["weapons"].size() else 0
+					if not d or not (st.block[o + SYS.C_MASK] & (1 << (SYS._raw(d + 4) & 31))):
+						continue
+					var ammo: int = (SYS._raw(d + 5) & 15) + 0x11 if SYS._raw(d + 5) & 15 else 0
+					if ammo and st.item_count(ammo) + st.item_count(ammo | 0x100) < 20:
+						var ac := ammo if sold.has(ammo) else (ammo | 0x100 if sold.has(ammo | 0x100) else 0)
+						if not ac:
+							continue   # a gun without rounds
+						cost += 20 * SYS.item_price(ac)
+				else:
+					var cat: int = SYS._armour_raw(idx).z
+					if not (cat == 0 or (cat == 5 and c == 3)):
+						continue
+				if _power(row, idx) > cur:
+					opts.append([code, _power(row, idx), cost])
+			if not opts.is_empty():
+				needs.append({"slot": slot, "c": c, "opts": opts, "pick": []})
+		# each its share, then the rest raises them in turn
+		for n in needs.size():
+			var share: int = money / (needs.size() - n)
+			var best := []
+			for o: Array in needs[n]["opts"]:
+				if int(o[2]) <= share and (best.is_empty() or int(o[1]) > int(best[1])):
+					best = o
+			if not best.is_empty():
+				needs[n]["pick"] = best
+				money -= int(best[2])
+		for nd: Dictionary in needs:
+			var had: int = int(nd["pick"][2]) if not (nd["pick"] as Array).is_empty() else 0
+			var best: Array = nd["pick"]
+			for o: Array in nd["opts"]:
+				if int(o[2]) <= money + had and (best.is_empty() or int(o[1]) > int(best[1])):
+					best = o
+			if not best.is_empty():
+				money += had - int(best[2])
+				nd["pick"] = best
+		for nd: Dictionary in needs:
+			if not (nd["pick"] as Array).is_empty():
+				var code: int = nd["pick"][0]
+				reserved += int(nd["pick"][2]) - SYS.item_price(code)   # the rounds, bought below
+				buys.append({"code": code, "slot": nd["slot"], "row": row, "char": nd["c"]})
+	# ammunition for the guns the members will hold
+	money += reserved
+	var guns := {}
+	for slot in party.size():
+		var c: int = party[slot]
+		if c == 4 or c == 6 or c > 7:
+			continue
+		var w: int = st.block[SYS.char_off(c) + SYS.C_WEAPON]
+		for b: Dictionary in buys:
+			if b.has("slot") and int(b["slot"]) == slot and int(b["row"]) == 0:
+				w = int(b["code"]) & 0xff
+		var d: int = tb["weapons"][w]["data_offset"] if w and w < tb["weapons"].size() else 0
+		if d and SYS._raw(d + 5) & 15:
+			guns[(SYS._raw(d + 5) & 15) + 0x11] = true
+	for code: int in guns:
+		for alt in [code, code | 0x100]:
+			if sold.has(alt) and st.item_count(alt) < 300:
+				if SYS.item_price(alt) * 100 <= money / 2:
+					money -= SYS.item_price(alt) * 100
+					buys.append({"code": alt, "qi": 2})
+				else:
+					for n in 5:   # tens while the money lasts, up to 50
+						if SYS.item_price(alt) * 10 > money:
+							break
+						money -= SYS.item_price(alt) * 10
+						buys.append({"code": alt, "qi": 1})
+	for code in [4, 3, 2, 1, 6, 5]:   # pills: HP +9999 / 300 / 100 / 50, MP +200 / 50
+		if sold.has(code) and st.item_count(code) < 10 and SYS.item_price(code) * 10 <= money / 2:
+			money -= SYS.item_price(code) * 10
+			buys.append({"code": code, "qi": 1})
+	if not _lost.is_empty():
+		# after a battle lost: some HP pills whatever is left (the party goes into it again whole)
+		for code in [3, 2, 1]:
+			if sold.has(code) and st.item_count(code) < 5 and SYS.item_price(code) * 10 <= money:
+				money -= SYS.item_price(code) * 10
+				buys.append({"code": code, "qi": 1})
+				break
+	# this shop's part of it
+	var later := []
+	for b: Dictionary in buys:
+		var src: Array = sold[int(b["code"])]
+		if src[0] != f.map.id:
+			later.append("%s at %s" % [_item_name(int(b["code"])), src[0]])
+			continue
+		_shop_plan.append({"cat": src[1], "code": b["code"], "qi": int(b.get("qi", 0))})
+		if b.has("slot"):
+			_equip_plan.append({"slot": b["slot"], "row": b["row"], "code": b["code"], "char": b["char"]})
+	# the lists are walked category by category, in the plan's order within each
+	_shop_plan.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["cat"] < b["cat"])
+	_say("shop: %d HD, plan %s%s" % [st.money(), str(_shop_plan.map(func(x: Dictionary) -> String:
+		return "%s x%d" % [_item_name(int(x["code"])), SYS.QUANTITIES[int(x["qi"])]])),
+		(", later " + ", ".join(later)) if not later.is_empty() else ""])
+
+
+var _shop_seen := {}   # shop map -> its lists (BotView's "shop"), as seen at its counter
+
+
+## A shopping trip from here: the shops within maxd doors of it, looked at first unless all were
+## seen before (phase 1), then visited again to buy (phase 2).
+func _new_errand(f: Node, maxd: int) -> Dictionary:
+	var e := {"home": f.map.id, "arr": _arrived_on, "maxd": maxd, "visited": [], "hops": 0, "phase": 2, "to_buy": []}
+	for m: String in SHOPS:
+		var h := _hops(f.map.id, [m], _arrived_on)
+		if not h.is_empty() and int(h[2]) <= maxd:
+			if not _shop_seen.has(m):
+				e["phase"] = 1
+			(e["to_buy"] as Array).append(m)
+	if int(e["phase"]) == 1:
+		e["to_buy"] = []
+	return e
+
+
+func _member_hp(f: Node, c: int) -> float:
+	if c < 0 or c > 7:
+		return 1.0
+	var o := GameState.OFF_CHARS + 40 * c
+	return float(f.state.le16(o + 14)) / maxf(1.0, f.state.le16(o + 12))
+
+
+## The pill for the most hurt member below half HP (the smallest that makes up the loss, else the
+## strongest held), or 0.
+func _heal_code(f: Node, below := 0.5) -> int:
+	var worst := -1
+	var lack := 0
+	for c: int in f.state.party_ids():
+		if _member_hp(f, c) < below:
+			var o := GameState.OFF_CHARS + 40 * c
+			var l: int = f.state.le16(o + 12) - f.state.le16(o + 14)
+			if l > lack:
+				lack = l
+				worst = c
+	if worst < 0:
+		return 0
+	var best := 0
+	for code_hp: Array in [[1, 50], [2, 100], [3, 300], [4, 9999]]:
+		if f.state.item_count(code_hp[0]) > 0:
+			best = code_hp[0]
+			if code_hp[1] >= lack:
+				break
+	return best
+
+
+## A weapon's attack (row 0) or a body armour's defence (row 1).
+func _power(row: int, idx: int) -> int:
+	if not idx:
+		return 0
+	if row == 0:
+		var tb: Dictionary = SYS.tables()
+		var d: int = tb["weapons"][idx]["data_offset"] if idx < tb["weapons"].size() else 0
+		return SYS._raw(d + 2) | (SYS._raw(d + 3) << 8) if d else 0
+	return SYS._armour_raw(idx).x
+
+
+func _item_name(code: int) -> String:
+	var f := _field()
+	if f == null or f.commands == null:
+		return "item %x" % code
+	return GameText.decode(f.commands.screens.item_name(code)).strip_edges() + " (%x)" % code
+
+
+func _char_name(c: int) -> String:
+	var f := _field()
+	if f == null or f.commands == null:
+		return "char %d" % c
+	return GameText.decode(f.commands.screens.char_name(c)).strip_edges()
+
+
+func _cheat(st: String) -> bool:
+	for c in ["lv", "gear", "give", "go", "setw", "setb", "heal"]:
+		if st.begins_with(c):
+			return true
+	return false
+
+
+func _levels(f: Node) -> Array:
+	var r := []
+	for c: int in f.state.party_ids():
+		if c >= 0 and c < 8:
+			r.append(f.state.block[GameState.OFF_CHARS + GameState.CHAR_SIZE * c + 3])
+	return r
+
+
+func _hp(f: Node) -> Array:
+	var r := []
+	for c: int in f.state.party_ids():
+		if c >= 0 and c < 8:
+			var o := GameState.OFF_CHARS + 40 * c
+			r.append("%d/%d" % [f.state.le16(o + 14), f.state.le16(o + 12)])
+	return r
+
+
+## The weakest member's HP, as a fraction of the maximum.
+func _hp_ratio(f: Node) -> float:
+	var r := 1.0
+	for c: int in f.state.party_ids():
+		if c >= 0 and c < 8:
+			var o := GameState.OFF_CHARS + 40 * c
+			r = minf(r, float(f.state.le16(o + 14)) / maxf(1.0, f.state.le16(o + 12)))
+	return r
+
+
+## This map's next person to talk to, chest to open or enemy to fight.
+func _next_goal(f: Node) -> Dictionary:
+	var lead = f.field.act[0]
+	var best := {}
+	var best_d := 1 << 30
+	var acts: Array = f.events.entries.get("actors", [])
+	for i in range(3, f.events.n_actors):
+		var a = f.field.act[i]
+		if not (a.flags & 0x80) or not (int(f.events.sprites[i]["visible"]) & 0x80):
+			continue
+		var key := "%s/%d" % [f.map.id, i]
+		if _skipped.has(key):
+			continue
+		var why := ""
+		if a.type in [0, 2] and i - 3 < acts.size() and int(acts[i - 3]["talk"]) != 0:
+			if not _talked.has("%s/%d" % [key, _var4()]):
+				why = "talk"
+		elif a.type == 3:
+			var recs: PackedByteArray = f.events.prog.get("actors", PackedByteArray())
+			var o := 16 + 8 * (i - 3)
+			if o + 8 <= recs.size() and not f.state.chest_open(recs[o + 5]):
+				why = "chest"
+		elif a.type == 4 and not _fought.has("%s/%d" % [key, _var4()]) and _hp_ratio(f) > 0.5:
+			why = "fight"
+		if why == "":
+			continue
+		var d: int = absi(a.x - lead.x) + absi(a.y - lead.y)
+		if d < best_d:
+			best_d = d
+			best = {"kind": "actor", "i": i, "why": why, "key": key}
+	return best
+
+
+## Walk to a goal with the field running (the arrow held is re-planned every tick) until it is
+## reached: a talk ran, a chest opened, a battle started, the trigger fired or the map changed.
+func _reach(f: Node, g: Dictionary) -> void:
+	var map0: String = f.map.id
+	var talks0: int = f.events.talks
+	var battles0: int = _counts["battles"]
+	var frames := 0
+	var last := Vector2i(-1, -1)
+	var still := 0
+	var i: int = g["i"]
+	# a trigger is done once the field has fired it (f_79b3a's "last fired"); standing on it already
+	# fired, the leader steps off first
+	var armed: bool = g["kind"] != "trigger" or f.field.last_trigger != i
+	var fired := false
+	var no_path := false
+	var unstick := 0
+	var rearms := 0
+	var visits := {}
+	var trail := []
+	var seen := Vector2i(f.field.act[0].x, f.field.act[0].y)
+	var jumped := false   # moved across the map at once: an inner door, a script's warp
+	_path = []
+	while frames < GIVE_UP:
+		if not is_instance_valid(f) or _field() != f or f.map == null or f.map.id != map0:
+			break
+		if not _free(f):
+			_hold(-1)
+			# something answered the walk: a script, a talk, a battle. On the way to a door, a talk
+			# with someone in the way or a battle is not the door: the walk goes on
+			var at_goal: bool = g["kind"] != "trigger" or f.field.last_trigger == i
+			# a contact battle on the step onto the trigger: the trigger is marked fired but its
+			# script did not run (B5X's hatch): off it and on again
+			var battle_on_goal: bool = g["kind"] == "trigger" and at_goal and f._battle != null
+			if _trace:
+				_say("  busy at %s, last trigger %d pending %d, var4 %d" % [str(Vector2i(lead_x(f), f.field.act[0].y)),
+					f.field.last_trigger, f.field.pending, _var4()])
+			await _settle(f)
+			if battle_on_goal and rearms < 3 and is_instance_valid(f) and _field() == f and f.map != null \
+					and f.map.id == map0 and f.field.last_trigger == i:
+				rearms += 1
+				armed = false
+				_path = []
+				still = 0
+				continue
+			if at_goal or not is_instance_valid(f) or _field() != f or f.map == null or f.map.id != map0:
+				fired = g["kind"] == "trigger"
+				break
+			_path = []
+			still = 0
+			continue
+		var lead = f.field.act[0]
+		if absi(lead.x - seen.x) + absi(lead.y - seen.y) > 4:
+			jumped = true
+		seen = Vector2i(lead.x, lead.y)
+		if g["kind"] == "trigger":
+			if f.field.last_trigger != i:
+				armed = true
+			elif armed:
+				fired = true
+				break
+		# the planned path is followed; re-planned off it, or stuck on it (a person in the way)
+		var pos0 := Vector2i(lead.x, lead.y)
+		var d := -1
+		var k := -1
+		for n in _path.size():
+			if _path[n][0] == pos0:
+				k = n
+		if k < 0 or (still > 0 and still % 40 == 0):
+			d = _plan(f, g)
+		else:
+			d = _path[k][1]
+		if d == -2:
+			d = _step_off(f, f.map.triggers[i])
+		if d == -3:
+			# on the door's opener: the door opens (a cutscene changes its tiles)
+			var okey := "%s/%d" % [f.map.id, _opener(f, i)]
+			_opened[okey] = int(_opened.get(okey, 0)) + 1
+			_hold(-1)
+			await _settle(f)
+			await _frames(20)
+			if not is_instance_valid(f) or _field() != f:
+				break
+			_path = []
+			continue
+		# a talk right after a door would run the door's entry first (the talk prologue is the last
+		# fired trigger's, f_79e68): off the door first
+		if g["kind"] == "actor" and f.field.last_trigger >= 0 and f.field.last_trigger < f.map.triggers.size() \
+				and _on_trigger(f.map.triggers[f.field.last_trigger], lead.x, lead.y):
+			var off := _step_off(f, f.map.triggers[f.field.last_trigger])
+			if off >= 0:
+				d = off
+		if d < 0 and unstick < 4 and _reach_size < 12:
+			# boxed in for now (people around the arrival spot): a free step, then plan again
+			unstick += 1
+			for dd in 4:
+				var a: int = 4 << (8 * (lead.layer & 1))
+				var nx: int = lead.x + DIRS[dd].x
+				var ny: int = lead.y + DIRS[dd].y
+				if not (f.field.attr_at(nx, ny) & a or f.field.attr_at(nx + 1, ny) & a) \
+						and not _any_trigger(f.map, nx, ny, {}):
+					d = dd
+					break
+			if d >= 0:
+				# one cell: held until the leader has moved
+				var p0 := Vector2i(lead.x, lead.y)
+				_hold(d)
+				for _t in 30:
+					await _frames(1)
+					if Vector2i(lead.x, lead.y) != p0 or not _free(f):
+						break
+				_hold(-1)
+				_path = []
+				continue
+		if d < 0:
+			no_path = true
+			break
+		# fast play runs several field ticks a frame: near a trigger, one tick a frame, so a held
+		# arrow stops where the path says (B51's arrival is a cell under the door back)
+		_hold(d)
+		if _trace and frames % 50 == 0:
+			_say("  walk %s %d: at %s layer %d dir %d" % [g["kind"], i, str(Vector2i(lead.x, lead.y)), lead.layer, d])
+			var near := []
+			for j in range(1, f.events.n_actors):
+				var a = f.field.act[j]
+				if absi(a.x - lead.x) < 8 and absi(a.y - lead.y) < 8:
+					near.append("%d:%d,%d w%d h%d t%d f%x v%x l%d" % [j, a.x, a.y, a.w, a.h, a.type, a.flags, a.visible, a.layer])
+			_say("    near " + " ".join(near))
+			_say("    path %s talks %d lead h %d w %d" % [str(_path.slice(0, 6)), f.events.talks, lead.h, lead.w])
+			var at := []
+			for yy in range(lead.y - 1, lead.y + 3):
+				var r2 := []
+				for xx in range(lead.x - 2, lead.x + 4):
+					r2.append("%04x" % f.field.attr_at(xx, yy))
+				at.append(" ".join(r2))
+			_say("    attrs from (%d,%d): %s; lead layer %d flags %x w2 %d h2 %d" % [lead.x - 2, lead.y - 1, " | ".join(at),
+				lead.layer, lead.flags, f.field.w2, f.field.h2])
+		await _frames(1)
+		frames += 1
+		var pos := Vector2i(lead.x, lead.y)
+		trail.append("%d,%d%s" % [pos.x, pos.y, "^>v<"[d]])
+		if trail.size() > 12:
+			trail.pop_front()
+		if pos == last:
+			still += 1
+		else:
+			still = 0
+			last = pos
+			visits[pos] = int(visits.get(pos, 0)) + 1
+			if visits[pos] > 8:
+				# back and forth (someone moving in the way): a pause, then a new plan
+				_hold(-1)
+				await _frames(60)
+				visits = {}
+				_path = []
+		if still > 400:
+			break
+	_hold(-1)
+	_slow(false)
+	if not is_instance_valid(f) or _field() != f:
+		return
+	var key: String = g.get("key", "")
+	var what := ""
+	if f.map.id != map0:
+		what = "map %s -> %s" % [map0, f.map.id]
+		if g["kind"] != "trigger" or _links.get("%s/%d" % [map0, i], f.map.id) != f.map.id or true:
+			what += " (last steps %s)" % " ".join(trail)
+		if g["kind"] == "trigger":
+			_counts["doors"] += 1
+	elif f.events.talks != talks0:
+		what = "talked"
+		_counts["talks"] += 1
+	elif _counts["battles"] != battles0:
+		what = "fought"
+	elif fired:
+		what = "fired"
+	elif no_path:
+		what = "NO PATH from %s" % str(Vector2i(f.field.act[0].x, f.field.act[0].y))
+		if _trace and g["kind"] == "actor":
+			var ta = f.field.act[i]
+			what += " to (%d,%d) layer %d w %d h %d" % [ta.x, ta.y, ta.layer, ta.w, ta.h]
+		if g["kind"] == "trigger" and not FileAccess.file_exists(_out.path_join("attrs_%s.txt" % f.map.id)):
+			if _out != "":
+				# the whole map's attribute words, for an offline look
+				var fa := FileAccess.open(_out.path_join("attrs_%s.txt" % f.map.id), FileAccess.WRITE)
+				for yy in 2 * f.map.height + 1:
+					var r3 := PackedStringArray()
+					for xx in 2 * f.map.width:
+						r3.append("%04x" % f.field.attr_at(xx, yy))
+					fa.store_line(" ".join(r3))
+				fa.close()
+		if str(g["why"]).begins_with("walkthrough"):
+			var ld = f.field.act[0]
+			var at := []
+			for yy in range(ld.y - 2, ld.y + 3):
+				var r2 := []
+				for xx in range(ld.x - 3, ld.x + 5):
+					r2.append("%04x" % f.field.attr_at(xx, yy))
+				at.append(" ".join(r2))
+			_say("  attrs from (%d,%d): %s; layer %d flags %x, last trigger %d" % [ld.x - 3, ld.y - 2, " | ".join(at),
+				ld.layer, ld.flags, f.field.last_trigger])
+	else:
+		what = "a script ran" if frames < GIVE_UP and still <= 400 else "GAVE UP"
+	if no_path and key != "":
+		_skipped[key] = true
+	if g["why"] == "talk" and not no_path:
+		_talked["%s/%d" % [key, _var4()]] = true
+	elif g["why"] == "fight" and not no_path:
+		_fought["%s/%d" % [key, _var4()]] = true
+	if what == "GAVE UP":
+		var ld = f.field.act[0]
+		_say("  gave up at %s layer %d facing %d, frames %d still %d, goal %s" % [str(Vector2i(ld.x, ld.y)),
+			ld.layer, ld.facing, frames, still, str(f.map.triggers[i]) if g["kind"] == "trigger" else
+			str(Vector2i(f.field.act[i].x, f.field.act[i].y))])
+		_counts["gave_up"] += 1
+		if key != "":
+			_skipped[key] = true
+	if g["why"] == "chest" and what != "GAVE UP" and not no_path:
+		_counts["chests"] += 1
+	if f.map.id != map0 and g["kind"] == "trigger":
+		_links["%s/%d" % [map0, i]] = f.map.id
+		_last_door = [map0, i]
+	elif is_instance_valid(f) and _field() == f and f.map != null and f.map.id == map0:
+		var ld = f.field.act[0]
+		if absi(ld.x - seen.x) + absi(ld.y - seen.y) > 4:
+			jumped = true
+		if jumped:
+			# an inner door or a script's warp: the party is somewhere else on the map, where the
+			# trigger it stands on is (the door's arrival)
+			_arrived_on = -1
+			for k in f.map.triggers.size():
+				if _dest(f.map.triggers[k]) != "" and _on_trigger(f.map.triggers[k], ld.x, ld.y):
+					_arrived_on = k
+			_probed = ""
+		elif g["kind"] == "trigger" and fired and (int(f.map.triggers[i]["flags"]) & 0x80):
+			# a script door that did not move the party (B20's elevators without the Inner ID)
+			_dead["%s/%d/%d" % [map0, i, _var4()]] = true
+	if str(g["why"]).begins_with("walkthrough") and _field() == f and f.map != null:
+		_backs = 0
+		_walk_map = f.map.id
+		_walk_var4 = _var4()
+	_last_what = what
+	_say("%s %s %d on %s: %s" % [g["why"], g["kind"], i, map0, what])
+	if str(g["why"]).begins_with("walkthrough") and not no_path and what != "GAVE UP":
+		_aim = []
+		_aim_tries = 0
+	if str(g["why"]).begins_with("walkthrough") and no_path and g["kind"] == "trigger" and _aim_tries < 8 \
+			and is_instance_valid(f) and _field() == f and f.map.id == map0:
+		# in another part of the map (C51's t7: by C1B and back, then its inner doors): round by
+		# the map graph
+		_probe(f)
+		var h := _hops(map0, [], _arrived_on, i, map0)
+		if not h.is_empty():
+			_aim = [map0, i]
+			_aim_tries += 1
+			_step = _cur_step   # the step again from there
+			_say("walkthrough's t%d not in this part of %s: round by t%d (%d doors)" % [i, map0, int(h[1]), int(h[2])])
+			await _reach(f, {"kind": "trigger", "i": int(h[1]), "why": "round (to %s t%d)" % [map0, i]})
+			return
+	if str(g["why"]).begins_with("walkthrough") and (what == "GAVE UP" or no_path):
+		_say("FAIL the walkthrough's %s could not be done" % g["why"])
+		_done = true
+
+
+## Until the field is free again (a script, a talk, a battle, a map change).
+func _settle(f: Node) -> void:
+	var n := 0
+	while n < 600000:
+		await _frames(1)
+		n += 1
+		var p: Dictionary = BotView.point
+		if not p.is_empty():
+			await _answer(p)
+			n = 0
+			continue
+		var g := _field()
+		if g == null:
+			if _screen_name() == "title":
+				return
+			continue
+		if g._battle != null and not _in_battle:
+			_in_battle = true
+			if _trace:
+				_say("  battle at %s, last trigger %d pending %d" % [str(Vector2i(g.field.act[0].x, g.field.act[0].y)),
+					g.field.last_trigger, g.field.pending])
+			_counts["battles"] += 1
+			_battle_start = g.get_meta("defeats", 0)
+		if g._battle == null and _in_battle:
+			_in_battle = false
+			_say("battle over on %s: HP %s lv %s money %d" % [g.map.id if g.map else "-", str(_hp(g)), str(_levels(g)),
+				g.state.money()])
+			if int(g.get_meta("defeats", 0)) > _battle_start:
+				# lost: the game restored its checkpoint (the story may stay where it is)
+				_restored = true
+			if _trace:
+				_say("  after the battle at %s, last trigger %d pending %d" % [str(Vector2i(g.field.act[0].x,
+					g.field.act[0].y)), g.field.last_trigger, g.field.pending])
+		if _free(g):
+			# free for a few frames in a row (the tail of a warp's fade, a field tick to run)
+			var ok := true
+			for k in 8:
+				await _frames(1)
+				if _field() != g or not _free(g):
+					ok = false
+					break
+			if ok:
+				return
+
+
+var _in_battle := false
+var _battle_start := 0
+var _restored := false
+var _want_save := false   # progress (training) to keep: save at the next save point   # a battle lost, the checkpoint restored: handled on the field
+
+
+## The next arrow toward the goal (0 up 1 right 2 down 3 left), -1 without a path, -2 when the
+## leader stands on the goal (a trigger that has not fired).
+var _reach_size := 0   # the most cells the last plan's passes reached (boxed in when tiny)
+
+
+func _plan(f: Node, g: Dictionary) -> int:
+	_reach_size = 0
+	var d := _plan_pass(f, g, true)
+	if d == -1:
+		d = _plan_pass(f, g, false)
+	if d == -1 and g["kind"] == "trigger" and _dest(f.map.triggers[int(g["i"])]) != "":
+		# a closed automatic door (B51 -> B2B): its opener, a scripted spot beside it, first
+		var op := _opener(f, int(g["i"]))
+		if op >= 0:
+			var lead = f.field.act[0]
+			if _on_trigger(f.map.triggers[op], lead.x, lead.y):
+				return -3 if _opened.get("%s/%d" % [f.map.id, op], 0) < 3 else -1
+			d = _plan_pass(f, {"kind": "trigger", "i": op, "why": g["why"]}, false)
+	if d == -1 and g["kind"] == "trigger":
+		# another part of the map: through one of its inner doors (a door to the same map, B20 t4 / t5)
+		# not crossed yet this visit (the one stood on, and its pair, count as crossed)
+		# then its script doors ("---": the script picks the place, B20's elevators t6 / t7)
+		var lead = f.field.act[0]
+		var inner := []
+		var scripted := []
+		var spots := []
+		for j in f.map.triggers.size():
+			var t: Dictionary = f.map.triggers[j]
+			if _dest(t) == "" and (int(t["flags"]) & 0x80) and not _dead.has("%s/%d/%d" % [f.map.id, j, _var4()]):
+				spots.append(j)
+				if _on_trigger(t, lead.x, lead.y):
+					_inner_used[j] = true
+			if _dest(t) == f.map.id and not (int(t["flags"]) & 0x80):
+				inner.append(j)
+				if _on_trigger(t, lead.x, lead.y):
+					_inner_used[j] = true
+					_inner_used[(int(t["flags"]) & 0xff) - 1] = true
+			elif _dest(t) == "---":
+				scripted.append(j)
+				if _on_trigger(t, lead.x, lead.y):
+					_inner_used[j] = true
+		if g["why"] != "probe":
+			inner.append_array(scripted)   # (they may refuse: an ID the party has not got)
+			# the known parts of the map first: the inner door on the way to the part that has
+			# the goal (C51: t7 is in a closed room, t5 -> t6 leads there, t1 -> t2 does not)
+			var via := _inner_route(f, int(g["i"]))
+			if via >= 0:
+				inner.erase(via)
+				inner.push_front(via)
+			# last, for the walkthrough's own walks: the scripted spots, as a player tries an
+			# elevator (C20's t7 / t8 warp between its two halls); one that does nothing is dead
+			if str(g["why"]).begins_with("walkthrough") or str(g["why"]).begins_with("round"):
+				inner.append_array(spots)
+		for j: int in inner:
+			if j != int(g["i"]) and not _inner_used.has(j):
+				d = _plan_pass(f, {"kind": "trigger", "i": j, "why": g["why"]}, false)
+				if d >= 0:
+					break
+	return d
+
+
+var _inner_used := {}   # this map's inner doors crossed this visit
+var _aim := []   # [map, trigger]: the walkthrough's door, in another part of its map
+var _aim_tries := 0
+
+
+## The first inner door on the way from this part of the map to the part that has trigger k (a
+## breadth-first search over the parts known, by the inner doors' arrivals), else to the nearest
+## part not known yet, else -1.
+func _inner_route(f: Node, k: int) -> int:
+	var m: String = f.map.id
+	var prev := {_arrived_on: -1}   # arrival -> [arrival before, door]
+	var q := [_arrived_on]
+	var unknown := -1
+	while not q.is_empty():
+		var a: int = q.pop_front()
+		var r := _region_of(m, a)
+		if a != _arrived_on and (r.has(k) or (r.is_empty() and unknown < 0)):
+			var b := a
+			while (prev[b] as Array)[0] != _arrived_on:
+				b = (prev[b] as Array)[0]
+			if r.has(k):
+				return (prev[b] as Array)[1]
+			unknown = (prev[b] as Array)[1]
+		if r.is_empty() and a != _arrived_on:
+			continue
+		for e: Array in _edges(m, a):
+			if e[1] == m and int(e[2]) >= 0 and not prev.has(int(e[2])) and not _inner_used.has(int(e[0])):
+				prev[int(e[2])] = [a, int(e[0])]
+				q.append(int(e[2]))
+	return unknown
+var _opened := {}   # "map/opener" -> times waited on it
+
+
+## The scripted spot (a trigger without a destination) nearest to door k, within 8 cells (B2B: 6).
+func _opener(f: Node, k: int) -> int:
+	var t: Dictionary = f.map.triggers[k]
+	var best := -1
+	var bd := 9
+	for j in f.map.triggers.size():
+		var o: Dictionary = f.map.triggers[j]
+		if j == k or _dest(o) != "":
+			continue
+		var dx: int = maxi(0, maxi(int(o["x"]) - (int(t["x"]) + int(t["w"])), int(t["x"]) - (int(o["x"]) + int(o["w"]))))
+		var dy: int = maxi(0, maxi(int(o["y"]) - (int(t["y"]) + int(t["h"])), int(t["y"]) - (int(o["y"]) + int(o["h"]))))
+		if dx + dy < bd:
+			bd = dx + dy
+			best = j
+	return best
+
+
+func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
+	var fl = f.field
+	var map = f.map
+	var lead = fl.act[0]
+	var start := Vector3i(lead.x, lead.y, lead.layer & 1)
+	var tgt = null
+	var tr: Dictionary = {}
+	if g["kind"] == "actor":
+		tgt = fl.act[int(g["i"])]
+	else:
+		tr = map.triggers[int(g["i"])]
+		if _on_trigger(tr, lead.x, lead.y):
+			return -2
+	# other people stand in the way: their tiles block (walking into one would talk to it)
+	var blocked := {}
+	for j in range(3, f.events.n_actors):
+		var a = fl.act[j]
+		# who collides (f_7763a): active, shown, on the leader's layer
+		if a == tgt or not (a.flags & 0x80) or a.visible != 0x80 or (a.layer & 1) != (lead.layer & 1):
+			continue
+		# the leader positions whose footprint (x, x + 1; its rows up from y) meets the actor's
+		# (x .. x + w - 1; rows y - h + 1 .. y)
+		var lh := 1   # the leader's height in its moves (f_79b3a sets it to 1 every step)
+		for bx in range(a.x - 1, a.x + maxi(1, a.w)):
+			for by in range(a.y - maxi(1, a.h) + 1, a.y + lh):
+				blocked[Vector2i(bx, by)] = true
+	# exploring never walks over a door or a scripted spot (it would move the story or the map):
+	# only the walkthrough's own walks may
+	var story: bool = str(g["why"]).begins_with("walkthrough") or str(g["why"]).begins_with("back")
+	if _trace and _dumped != map.id + str(g["i"]):
+		_dumped = map.id + str(g["i"])
+		var lines := []
+		for y in range(maxi(0, lead.y - 10), mini(2 * map.height, lead.y + 50)):
+			var row := "%3d " % y
+			for x in range(maxi(0, lead.x - 40), mini(2 * map.width, lead.x + 40)):
+				var ch := "."
+				if fl.attr_at(x, y) & 4:
+					ch = "#"
+				if blocked.has(Vector2i(x, y)):
+					ch = "p" if ch == "." else "P"
+				if Vector2i(x, y) == Vector2i(lead.x, lead.y):
+					ch = "@"
+				if tr.size() and _on_trigger(tr, x, y):
+					ch = "T"
+				row += ch
+			lines.append(row)
+		_say("  map:\n%s" % "\n".join(lines))
+	# the passes: round the people and off other triggers; then (the walkthrough's walks) over
+	# other triggers; then through the people (a talk on the way)
+	var people := blocked
+	# first pass: a cell clear of the doors not walked to (the game's corner slide, f_7a0xx, can
+	# carry a held step onto one, and a door crossed along its strip lands inside a wall on the
+	# other side, C5B t0 <-> C50 t1, with no way out but back)
+	var margin := {}
+	for t: Dictionary in map.triggers:
+		if t == tr or _dest(t) == "" or int(t["flags"]) & 0x80:
+			continue
+		for bx in range(int(t["x"]) - 2, int(t["x"]) + int(t["w"]) + 2):
+			for by in range(int(t["y"]) - 1, int(t["y"]) + int(t["h"]) + 2):
+				margin[Vector2i(bx, by)] = true
+	margin.erase(Vector2i(start.x, start.y))
+	for pass_i in 5:
+		var clear: bool = pass_i == 0
+		var pass_n: int = maxi(0, pass_i - 1)
+		# exploring: round the people, then through them, off every trigger; then over the
+		# triggers that are not doors (an automatic door's open / close spots, B51)
+		var avoid_triggers: bool = pass_n == 0 or (pass_n == 2 and story) or (pass_n == 1 and not story)
+		var doors_only: bool = not story and pass_n >= 2
+		blocked = people if pass_n == 0 or (pass_n == 1 and story) or (pass_n == 2 and not story) else {}
+		var prev := {start: null}
+		var q: Array[Vector3i] = [start]
+		var head := 0
+		while head < q.size():
+			var c: Vector3i = q[head]
+			head += 1
+			for d in 4:
+				var nx: int = c.x + DIRS[d].x
+				var ny: int = c.y + DIRS[d].y
+				var hit := false
+				if tgt != null:
+					var tw: int = maxi(1, tgt.w)
+					var th: int = maxi(1, tgt.h)
+					hit = c.z == (tgt.layer & 1) and nx + 1 >= tgt.x and nx <= tgt.x + tw - 1 \
+						and ny >= tgt.y - th + 1 and ny <= tgt.y
+				else:
+					hit = _on_trigger(tr, nx, ny)
+					# a door is walked into across its long side, as a player goes through it: the
+					# arrival on the other side is placed by the leader's facing (f_7a100), and
+					# from a strip's end it can be inside a wall (BK2 -> B20)
+					if hit and orient and _dest(tr) != "":
+						var across: bool = (d % 2 == 0) if int(tr["w"]) >= int(tr["h"]) else (d % 2 == 1)
+						if not across:
+							continue
+				if hit:
+					var k: Vector3i = c
+					var first := d
+					var steps := [[Vector2i(c.x, c.y), d]]
+					while prev[k] != null:
+						first = prev[k][1]
+						var pk: Vector3i = prev[k][0]
+						steps.push_front([Vector2i(pk.x, pk.y), prev[k][1]])
+						k = pk
+					_path = steps
+					return first
+				if nx < 0 or ny < 0 or nx + 1 >= 2 * map.width or ny >= 2 * map.height:
+					continue
+				if fl.attr_at(nx, ny) & (4 << (8 * c.z)) or fl.attr_at(nx + 1, ny) & (4 << (8 * c.z)):
+					continue
+				if blocked.has(Vector2i(nx, ny)) or (clear and margin.has(Vector2i(nx, ny))):
+					continue
+				var cd := _conveyor_dir(fl, nx, ny)
+				if cd >= 0 and d == (cd + 2) % 4:
+					continue   # against a conveyor (an escalator): it carries the leader back
+				var node := Vector3i(nx, ny, StoryRoute._layer_at(fl, nx, ny, c.z))
+				var door: Dictionary = StoryRoute._door_at(map, nx, ny)
+				if not door.is_empty():
+					if _dest(door) != map.id:
+						continue   # another map's door: not this way
+					var dt: Dictionary = map.triggers[(int(door["flags"]) & 0xff) - 1]
+					var p: Vector2i = [Vector2i(dt["x"], int(dt["y"]) - 1), Vector2i(int(dt["x"]) + int(dt["w"]) + 1, dt["y"]),
+						Vector2i(dt["x"], int(dt["y"]) + int(dt["h"]) + 1), Vector2i(int(dt["x"]) - 2, dt["y"])][d]
+					# the arrival beside the other door, by the facing (f_7a100): not into a wall
+					if p.x < 0 or p.y < 0 or fl.attr_at(p.x, p.y) & 4 or fl.attr_at(p.x + 1, p.y) & 4:
+						continue
+					node = Vector3i(p.x, p.y, 0)
+				elif avoid_triggers and _any_trigger(map, nx, ny, tr):
+					continue   # another trigger: its script is not the walkthrough's now
+				elif doors_only and _any_door(map, nx, ny):
+					continue
+				if prev.has(node):
+					continue
+				prev[node] = [c, d]
+				q.append(node)
+		_reach_size = maxi(_reach_size, prev.size())
+		if _trace and ((pass_n == 0 and _dumped_flood != _dumped) or (pass_n == 3 and not orient and _dumped_flood != _dumped + "/3")):
+			_dumped_flood = _dumped + ("/3" if pass_n == 3 else "")
+			var seen := {}
+			for k3: Vector3i in prev:
+				seen[Vector2i(k3.x, k3.y)] = k3.z
+			var lines := []
+			for y in range(maxi(0, lead.y - 10), mini(2 * map.height, lead.y + 50)):
+				var row := "%3d " % y
+				for x in range(maxi(0, lead.x - 40), mini(2 * map.width, lead.x + 40)):
+					var ch := "#" if fl.attr_at(x, y) & 4 else "."
+					if seen.has(Vector2i(x, y)):
+						ch = "o" if seen[Vector2i(x, y)] == 0 else "1"
+					if blocked.has(Vector2i(x, y)):
+						ch = "p"
+					if tr.size() and _on_trigger(tr, x, y):
+						ch = "T"
+					row += ch
+				lines.append(row)
+			_say("  reached (pass %d):\n%s" % [pass_n, "\n".join(lines)])
+	return -1
+
+
+## The direction (0 up 1 right 2 down 3 left) a conveyor tile under the footprint at (x, y) moves
+## the party (f_76440: attr & $C000 = $8000, direction (attr & $3800) >> 11 of 8), or -1.
+static func _conveyor_dir(fl, x: int, y: int) -> int:
+	var at := 0
+	for k in 2:
+		at = fl.attr_at(x + k, y)
+		if at & 0xf800:
+			break
+	if (at & 0xc000) != 0x8000:
+		return -1
+	var d8: int = (at & 0x3800) >> 11
+	return d8 / 2 if d8 % 2 == 0 else -1
+
+
+func lead_x(f: Node) -> int:
+	return f.field.act[0].x
+
+
+## A trigger of this map that leads to map `to`: a direct door's destination, or a door the bot
+## went through before; -1 if none is known.
+## The way between maps over the doors: from map `from` (arrived on trigger `arr`), the nearest of
+## `targets` as [map, first trigger, hops], or [] when none is reachable. Edges: the maps' direct
+## doors and the doors the bot went through (script warps), with the way back of each arrival; a door
+## found out of reach from an arrival (B20 from B54: the elevators' side) is not taken from there.
+## With want >= 0: to the part of map want_map that has trigger want (another part than the one
+## the party is in), the parts known first, then one not known yet (loose).
+func _hops(from: String, targets: Array, arr := -1, want := -1, want_map := "", loose := false) -> Array:
+	var s0 := "%s/%d" % [from, arr]
+	var prev := {s0: [-1, ""]}
+	var q := [[from, arr]]
+	var d := {s0: 0}
+	while not q.is_empty():
+		var cur: Array = q.pop_front()
+		var m: String = cur[0]
+		var sk := "%s/%d" % [m, cur[1]]
+		var goal := targets.has(m) and m != from
+		if want >= 0:
+			var r := _region_of(m, int(cur[1]))
+			goal = m == want_map and sk != s0 and (r.has(want) or (loose and r.is_empty()))
+		if goal:
+			var at := sk
+			while str(prev[at][1]) != s0:
+				at = prev[at][1]
+			return [m, int(prev[at][0]), int(d[sk])]
+		for e in _edges(m, int(cur[1])):
+			var nk := "%s/%d" % [e[1], e[2]]
+			if not prev.has(nk):
+				prev[nk] = [e[0], sk]
+				d[nk] = int(d[sk]) + 1
+				q.append([e[1], e[2]])
+	if want >= 0 and not loose:
+		return _hops(from, targets, arr, want, want_map, true)
+	return []
+
+
+## The parts of each map seen so far: map -> [{trigger: true}, ...], the doors the party could walk
+## to from one place (a flood of the field, no door crossed); B20 from B54 is the elevators' side.
+var _regions := {}
+
+
+func _region_of(m: String, arr: int) -> Dictionary:
+	for r: Dictionary in _regions.get(m, []):
+		if r.has(arr):
+			return r
+	return {}
+
+
+## The doors out of map m from where the party arrived (trigger arr): all of them while that part of
+## the map is not known yet.
+func _edges(m: String, arr := -1) -> Array:
+	var l := []
+	var direct := {}
+	var r := _region_of(m, arr)
+	for e in _door_graph().get(m, []):
+		direct[e[0]] = true
+		if int(e[2]) == -2:
+			if _dead.has("%s/%d/%d" % [m, e[0], _var4()]) or not (r.is_empty() or r.has(e[0])):
+				continue
+			l.append([e[0], m, -1])
+		elif r.is_empty() or r.has(e[0]):
+			l.append([e[0], e[1], e[2]])
+	for k: String in _links:
+		var t := k.substr(m.length() + 1).to_int()
+		if k.begins_with(m + "/") and not direct.has(t) and (r.is_empty() or r.has(t)):
+			l.append([t, _links[k], -1])
+	return l
+
+
+## The doors out of this map the party cannot walk to from where it came in: marked once a visit.
+func _probe(f: Node) -> void:
+	var key := "%s/%d" % [f.map.id, _arrived_on]
+	if _probed == key:
+		return
+	_probed = key
+	var lead = f.field.act[0]
+	var r := {}
+	if _arrived_on >= 0:
+		r[_arrived_on] = true
+	for k in f.map.triggers.size():
+		var t: Dictionary = f.map.triggers[k]
+		if _dest(t) == "" or (_noway.get(key, {}) as Dictionary).has(k):
+			continue
+		if _on_trigger(t, lead.x, lead.y) or _plan_pass(f, {"kind": "trigger", "i": k, "why": "probe"}, false) >= 0:
+			r[k] = true
+	# one part of the map: the parts known before that share a door with it are the same
+	var parts: Array = _regions.get(f.map.id, [])
+	for old: Dictionary in parts.duplicate():
+		for k in r:
+			if old.has(k):
+				r.merge(old)
+				parts.erase(old)
+				break
+	parts.append(r)
+	_regions[f.map.id] = parts
+	_path = []
+	if _arrived_on < 0 and not r.is_empty():
+		_arrived_on = int(r.keys()[0])   # (a block loaded, a warp beside a trigger) the part by one of its doors
+		_probed = "%s/%d" % [f.map.id, _arrived_on]
+	if _trace:
+		_say("  part of %s from t%d: doors %s" % [f.map.id, _arrived_on, str(r.keys())])
+
+
+var _probed := ""
+var _near_checked := ""
+
+
+## Door k cannot be walked to from where the party came in: this part of the map is learnt again
+## without it (it may have been merged with another part through k).
+func _no_way(f: Node, k: int) -> void:
+	var key := "%s/%d" % [f.map.id, _arrived_on]
+	(_noway.get_or_add(key, {}) as Dictionary)[k] = true
+	var parts: Array = _regions.get(f.map.id, [])
+	parts.erase(_region_of(f.map.id, _arrived_on))
+	_probed = ""
+	_probe(f)
+var _noway := {}   # "map/arrival" -> doors found out of reach from there
+
+
+func _probed_key(f: Node) -> String:
+	return "%s/%d/%d" % [f.map.id, _arrived_on, _counts["doors"]]
+var _dead := {}   # "map/trigger/var4": script doors that refused
+var _last_door := []   # [map, trigger] of the last door walked through
+
+
+func _first_hop(f: Node, to: String) -> int:
+	_probe(f)
+	if not _aim.is_empty() and to == _aim[0]:
+		# the walkthrough's door is in another part of that map: the way to that part
+		var ha := _hops(f.map.id, [], _arrived_on, int(_aim[1]), str(_aim[0]))
+		if not ha.is_empty():
+			return int(ha[1])
+	var k := _door_to(f, to)
+	var here := _region_of(f.map.id, _arrived_on)
+	if k >= 0 and (here.is_empty() or here.has(k)):
+		return k
+	var h := _hops(f.map.id, [to], _arrived_on)
+	return -1 if h.is_empty() else int(h[1])
+
+
+func _door_to(f: Node, to: String) -> int:
+	# the way the party came in first: another door to the same map can lead elsewhere in it
+	if _arrived_on >= 0 and _arrived_on < f.map.triggers.size():
+		var t0: Dictionary = f.map.triggers[_arrived_on]
+		if _dest(t0) == to and not (int(t0["flags"]) & 0x80):
+			return _arrived_on
+	for k in f.map.triggers.size():
+		var t: Dictionary = f.map.triggers[k]
+		if _links.get("%s/%d" % [f.map.id, k], "") == to:
+			return k
+		if _dest(t) == to and not (int(t["flags"]) & 0x80):
+			return k
+	return -1
+
+
+## A direction that takes the leader off the trigger, or -1.
+func _step_off(f: Node, t: Dictionary) -> int:
+	var lead = f.field.act[0]
+	for d in 4:
+		var nx: int = lead.x + DIRS[d].x
+		var ny: int = lead.y + DIRS[d].y
+		var a: int = 4 << (8 * (lead.layer & 1))
+		if not (f.field.attr_at(nx, ny) & a or f.field.attr_at(nx + 1, ny) & a) and not _on_trigger(t, nx, ny):
+			return d
+	return -1
+
+
+## The leader's footprint (x, x + 1 on row y) touches the trigger's rectangle (f_79b3a's test as
+## story_route._door_at reads it).
+static func _on_trigger(t: Dictionary, x: int, y: int) -> bool:
+	var tx: int = t["x"]
+	var ty: int = t["y"]
+	return not (tx >= x + 2 or tx + int(t["w"]) < x) and not (ty > y or ty + int(t["h"]) <= y - 1)
+
+
+## A trigger's destination map, or "" (no destination: the data has null there).
+static func _dest(t: Dictionary) -> String:
+	var v = t.get("dest")
+	return "" if v == null else str(v)
+
+
+static func _any_door(map, x: int, y: int) -> bool:
+	for t: Dictionary in map.triggers:
+		if _dest(t) != "" and _on_trigger(t, x, y):
+			return true
+	return false
+
+
+static func _any_trigger(map, x: int, y: int, except: Dictionary) -> bool:
+	for t: Dictionary in map.triggers:
+		if t != except and _on_trigger(t, x, y):
+			return true
+	return false

@@ -15,6 +15,7 @@ const UiToolkit := preload("res://scripts/systems/ui_toolkit.gd")
 const UiScreens := preload("res://scripts/systems/ui_screens.gd")
 const Programs := preload("res://scripts/events/programs.gd")
 const GameState := preload("res://scripts/events/game_state.gd")
+const BotView := preload("res://scripts/dev/bot_view.gd")   # development: read by the bot only
 
 const MAGIC := 0
 const ITEM := 1
@@ -22,9 +23,10 @@ const EQUIP := 2
 const TALK := 3
 const STATUS := 4
 const SYSTEM := 5
-const SAVE_DIRS := ["user://saves/disk0", "user://saves/user"]
+## (static: development tools such as the bot save elsewhere, scripts/dev/bot.gd)
+static var SAVE_DIRS := ["user://saves/disk0", "user://saves/user"]
 ## The port's quick save (F5 / F9 in the field): an ISV file like the slots'
-const QUICK_FILE := "user://saves/quick/QUICK.DAT"
+static var QUICK_FILE := "user://saves/quick/QUICK.DAT"
 const SLOTS := 8
 # medicines that ask for a member again and again (f_8148c)
 const HP_ITEMS := [1, 2, 3, 4, 50, 51, 52, 53]
@@ -264,6 +266,7 @@ func _item_use(list_win: Dictionary) -> void:
 	var top := 0
 	while true:
 		var e: Array = screens.item_entries(0)
+		BotView.ctx = {"codes": e[1].map(func(x: Dictionary) -> int: return int(x["code"]))}
 		var r: Dictionary = await ui.run_list(list_win, 0, -1, top, 1, 8, e[0])
 		top = r["top"]
 		var k: int = r["index"]
@@ -366,6 +369,7 @@ func _equip() -> void:
 				break
 			var lw := ui.open("equipList")
 			var ee: Array = screens.equip_entries(c, row)
+			BotView.ctx = {"cands": ee[1]}
 			var r: Dictionary = await ui.run_list(lw, 0, -1, 0, 1, 6, ee[0])
 			var k: int = r["index"]
 			# an empty row of the list is item 0: body armour and accessories come off (f_7f596)
@@ -561,6 +565,7 @@ func save_menu(save: bool) -> bool:
 	var win := ui.open("load")
 	var loaded := false
 	while true:
+		BotView.ctx = {"save": save}
 		var sel: int = await ui.menu(win, 2, -1, screens.load_menu(save))
 		if sel < 0:
 			break
@@ -605,6 +610,7 @@ func _slot_list(save: bool, disk: int) -> int:
 		var path := "%s/ISV%d.DAT" % [SAVE_DIRS[disk], n]
 		sums.append(sys.slot_summary(FileAccess.get_file_as_bytes(path)) if FileAccess.file_exists(path) else null)
 	var win := ui.open("slots")
+	BotView.ctx = {"save": save}
 	var n: int = await ui.menu(win, 2, -1, screens.slot_items(save, sums))
 	ui.close()
 	return n
@@ -648,6 +654,7 @@ func service(mode: int) -> void:
 		names.append(GameText.encode_sjis(str(c["name"])))
 	var k := -1
 	while true:
+		BotView.ctx = {"shop": shop}
 		var r: Dictionary = await ui.run_list(cat_win, 0, k, 0, 1, 6, names)
 		k = r["index"]
 		if k < 0:
@@ -674,6 +681,7 @@ func _shop_buy(shop: Dictionary, cat: Dictionary) -> void:
 	var top: int = 8 * sys.shop_start_row(rows, hero_level)   # a table row = 8 list rows
 	var cursor := -1
 	while true:
+		BotView.ctx = {"codes": codes}
 		var r: Dictionary = await ui.run_list(lw, 0, cursor, top, 1, 8, entries, true)
 		top = r["top"]
 		var k: int = r["index"]

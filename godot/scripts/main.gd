@@ -106,6 +106,10 @@ func _ready() -> void:
 			# Development: a long run watching the Performance monitors (scripts/dev/soak_test.gd)
 			add_child(preload("res://scripts/dev/soak_test.gd").new())
 			return
+		if arg == "--bot":
+			# Development: a bot playing the whole game through the input actions (scripts/dev/bot.gd)
+			add_child(preload("res://scripts/dev/bot.gd").new())
+			return
 		if arg == "--flow-test":
 			# Development: the flows between screens (scripts/dev/flow_test.gd)
 			add_child(preload("res://scripts/dev/flow_test.gd").new())

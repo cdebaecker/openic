@@ -12,6 +12,7 @@ extends RefCounted
 ## each printed string as the web build's patcher hooks f_7d332), then is laid out per byte as the
 ## original does, so field offsets and widths stay those of the templates.
 
+const BotView := preload("res://scripts/dev/bot_view.gd")   # development: read by the bot only
 const MessageEngine := preload("res://scripts/events/message_engine.gd")
 const DialogueLayer := preload("res://scripts/events/dialogue_layer.gd")
 
@@ -298,7 +299,10 @@ func menu(win: Dictionary, header: int, cursor: int, items: Array) -> int:
 	var last_mouse := _mouse_pos()
 	_reset_input()
 	_set_box(win, 0, header + sel, m["width"] if sel >= 0 else 0)
+	var bp := BotView.wait({"kind": "menu", "win": str(win.get("name", "")), "count": m["count"],
+		"header": header, "items": items, "sel": sel})
 	while true:
+		bp["sel"] = sel
 		await host.get_tree().process_frame
 		frames += 1
 		_blink(frames)
@@ -318,6 +322,7 @@ func menu(win: Dictionary, header: int, cursor: int, items: Array) -> int:
 		var confirmed := _pressed("confirm")
 		var clicked := _mouse_clicked(MOUSE_BUTTON_LEFT)
 		if (confirmed or clicked) and sel >= 0:
+			BotView.done(bp)
 			_show_box(win)
 			return sel
 		if confirmed and not clicked and sel < 0:
@@ -327,6 +332,7 @@ func menu(win: Dictionary, header: int, cursor: int, items: Array) -> int:
 			_set_box(win, 0, header, m["width"])
 			host.render()
 		if _pressed("cancel") or _mouse_clicked(MOUSE_BUTTON_RIGHT):
+			BotView.done(bp)
 			_drop_boxes(win)
 			host.render()
 			return -1
@@ -403,7 +409,11 @@ func run_list(win: Dictionary, header: int, cursor: int, top: int, cols: int, ro
 	var last_mouse := _mouse_pos()
 	_reset_input()
 	_place_list_box(win, g, sel)
+	var bp := BotView.wait({"kind": "list", "win": str(win.get("name", "")), "header": header,
+		"items": items, "cols": cols, "rows": rows, "total": total, "sel": sel, "top": top})
 	while true:
+		bp["sel"] = sel
+		bp["top"] = top
 		await host.get_tree().process_frame
 		frames += 1
 		_blink(frames)
@@ -430,9 +440,11 @@ func run_list(win: Dictionary, header: int, cursor: int, top: int, cols: int, ro
 			if a != 0:
 				top = clampi(top + a * step, 0, max_top)
 			elif sel >= 0 and top * cols + sel < items.size() - header:
+				BotView.done(bp)
 				_show_box(win)
 				return {"index": top * cols + sel, "top": top}
 		if _pressed("cancel") or _mouse_clicked(MOUSE_BUTTON_RIGHT):
+			BotView.done(bp)
 			_drop_boxes(win)
 			host.render()
 			return {"index": -1, "top": top}
@@ -469,6 +481,7 @@ func run_list(win: Dictionary, header: int, cursor: int, top: int, cols: int, ro
 		if r >= 0:
 			sel = r * cols + c
 		if confirmed and not clicked and sel >= 0 and top * cols + sel < items.size() - header:
+			BotView.done(bp)
 			_show_box(win)
 			return {"index": top * cols + sel, "top": top}
 		if top != prev_top:
@@ -529,8 +542,10 @@ func wait_click() -> void:
 		await _settle()
 		return
 	_reset_input()
+	var bp := BotView.wait({"kind": "click", "where": "ui"})
 	while true:
 		await host.get_tree().process_frame
 		if _pressed("confirm") or _pressed("cancel") or _mouse_clicked(MOUSE_BUTTON_LEFT) \
 				or _mouse_clicked(MOUSE_BUTTON_RIGHT):
+			BotView.done(bp)
 			return

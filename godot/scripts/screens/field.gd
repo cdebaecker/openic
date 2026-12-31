@@ -10,6 +10,7 @@ extends Control
 signal finished(next: String, args: Dictionary)
 signal clicked
 
+const BotView := preload("res://scripts/dev/bot_view.gd")   # development: read by the bot only
 const FieldMap := preload("res://scripts/field/field_map.gd")
 const FieldLogic := preload("res://scripts/field/field_logic.gd")
 const FieldView := preload("res://scripts/field/field_view.gd")
@@ -1114,6 +1115,7 @@ func wait_click(pos: Vector2i) -> void:
 			await get_tree().process_frame
 		return
 	_waiting = true
+	var bp := BotView.wait({"kind": "click", "where": "field"})
 	var frames := 0
 	var done := [false]
 	var on_click := func() -> void: done[0] = true
@@ -1123,6 +1125,7 @@ func wait_click(pos: Vector2i) -> void:
 		await get_tree().process_frame
 		frames += 1
 	clicked.disconnect(on_click)
+	BotView.done(bp)
 	_waiting = false
 	layer.clear_rect(Rect2i(pos, Vector2i(16, 16)))
 
@@ -1155,7 +1158,10 @@ func choose(win: Dictionary, n: int, width: int, sel: int) -> int:
 	_highlight.visible = true
 	var result := -2
 	var last_mouse := get_local_mouse_position()
+	var bp := BotView.wait({"kind": "choose", "n": n, "sel": sel, "texts": win.get("texts", []),
+		"key": "%d/%d/%d/%d" % [int(win.get("x", 0)), int(win.get("y", 0)), n, width]})
 	while result == -2:
+		bp["sel"] = sel
 		_highlight.position = Vector2(x0, y0 + 16 * sel)
 		await get_tree().process_frame
 		var m := get_local_mouse_position()
@@ -1172,6 +1178,7 @@ func choose(win: Dictionary, n: int, width: int, sel: int) -> int:
 			result = sel
 		elif Input.is_action_just_pressed("cancel"):
 			result = -1
+	BotView.done(bp)
 	_highlight.visible = false
 	return result
 

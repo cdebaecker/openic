@@ -536,8 +536,9 @@ func _menu(p: Dictionary) -> void:
 				"walk_map": _walk_map, "progress": _progress(_field()) if _field() != null else 0}
 			_say("saved on %s at step %d" % [_map_id(), _step])
 			_want_save = false
-			if _var4() > _auto_var4:
-				_auto_dump = true   # on the field, a block to start later runs from
+			# on the field, a block to start later runs from: at each save (training's levels and
+			# money kept: a run stopped after hours of it went back to the milestone's first save)
+			_auto_dump = true
 		else:
 			_step = int(_saved["step"])
 			_talked = _saved["talked"].duplicate()
@@ -780,6 +781,8 @@ func _field_turn(f: Node) -> void:
 			return
 		_lost[_cur_step] = int(_lost.get(_cur_step, 0)) + 1
 		_counts["lost"] += 1
+		_crossed = ["", -1]   # (the losing door is not crossed: E50's t1, lost, taken for done on E10, s122)
+		_explored = {}   # (what was learnt through them since the save is gone)
 		_say("lost at step %d (%s), the game back at var4 %d on %s: walkthrough from step %d, training %d levels first" % [
 			_cur_step, _route[_cur_step], v4, f.map.id, at, 3 * int(_lost[_cur_step])])
 		if int(_lost[_cur_step]) > 10:
@@ -952,7 +955,10 @@ func _field_turn(f: Node) -> void:
 					str(_links.keys())])
 			if not ex.is_empty():
 				_unfit_checked = ""
-				_explored["%s/%d/%d" % [ex[0], ex[1], _var4()]] = true
+				if str(ex[0]) == f.map.id:
+					# (only the door walked to now: one on another map marked when its first hop was
+					# walked was skipped on arrival, nothing left to try on E30, s123)
+					_explored["%s/%d/%d" % [ex[0], ex[1], _var4()]] = true
 				await _reach(f, {"kind": "trigger", "i": int(ex[2]), "why": "looking for the shops"})
 				return
 		if not near_a.is_empty() and (int(near_a[2]) <= 8 or unfit):

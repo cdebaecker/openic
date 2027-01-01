@@ -34,6 +34,12 @@ const GIVE_UP := 3000
 ## The pharmacies (their counters run service(3), the 薬／護符の店; H21 runs all three): the
 ## shops that sell HP pills, as their signs say.
 const PHARMACIES := ["B12", "C12", "E12", "F12", "H21", "I12"]
+## The people who top up the party's pills when talked to (item(n, (k - w0)) in a talk
+## script; J5X's 薬師カイ, 20 銀丹 and 3 qi medicines, then service(1); the only ones)
+const SUPPLIERS := {"J5X": [3, 4]}
+## 銀丹 held below which the party goes back to a supplier near: half of the 20 given (at 20 the
+## first battle on the way out sent it back again, twelve times, s160)
+const SUPPLY_SHORT := 10
 const SHOPS := ["A02", "B11", "B12", "C10", "C11", "C12", "E10", "E11", "E12", "F10", "F11", "F12", "H21",
 	"I10", "I11", "I12"]
 
@@ -922,7 +928,9 @@ func _field_turn(f: Node) -> void:
 		_answers = []
 		_fought = {}
 	_last_var4 = v4
-	if _explore:
+	# (short of what is given near here: the supplies first, not the next fight or guarded chest;
+	# J30 at 960, actors 8-11 and chest 5 one after the other, the pills gone, s158-s159)
+	if _explore and not (_errand.is_empty() and _short_near_supplier(f)):
 		var g := _next_goal(f)
 		if not g.is_empty():
 			await _reach(f, g)
@@ -1027,6 +1035,30 @@ func _field_turn(f: Node) -> void:
 		_errand = {}
 		_unfit_checked = ""
 	var pills_low: bool = _pills_low(f) and f.state.money() != _pills_trip_money   # (once, if nothing was bought)
+	if _errand.is_empty() and (unfit or _pills_low(f) or f.state.item_count(2) < SUPPLY_SHORT) and not _no_shot(f):
+		# pills given, not sold: the one who tops them up, nearer than any pharmacy (after 960
+		# the shops are out of reach, J30's battles lost with 15 000 HD and no pills, s156)
+		_probe(f)
+		var sup := [f.map.id, -1, 0] if SUPPLIERS.has(f.map.id) else _hops(f.map.id, SUPPLIERS.keys(), _arrived_on)
+		var ph := _hops(f.map.id, PHARMACIES, _arrived_on)
+		var sk := "%s/%d/%d" % [f.map.id, _arrived_on, f.state.item_count(2)]
+		# (given for nothing: whenever short of what is given and it is near, as a player would;
+		# J30 at 960 set out on with 13 銀丹, five battles, lost, s157)
+		var short_only: bool = not unfit and not _pills_low(f)
+		if not sup.is_empty() and (ph.is_empty() or int(ph[2]) > int(sup[2]) + 2) \
+				and (not short_only or int(sup[2]) <= 2) \
+				and int(_supply_tries.get(sk, 0)) < 3:
+			_supply_tries[sk] = int(_supply_tries.get(sk, 0)) + 1
+			if str(sup[0]) == f.map.id:
+				for j: int in SUPPLIERS[f.map.id]:
+					if j < f.events.n_actors and f.field.act[j].visible == 0x80:
+						_say("pills low: to %s's actor %d, who gives them" % [f.map.id, j])
+						await _reach(f, {"kind": "actor", "i": j, "why": "supplies"})
+						return
+			else:
+				_say("pills low: to %s (%d doors), where they are given" % [sup[0], int(sup[2])])
+				await _reach(f, {"kind": "trigger", "i": int(sup[1]), "why": "supplies (to %s)" % sup[0]})
+				return
 	if _errand.is_empty() and (_ammo_low(f) or unfit or pills_low) and f.state.money() >= 300 \
 			and (_ammo_checked != _probed_key(f) or (unfit and (_unfit_checked != _probed_key(f) or not _grind.is_empty()))):
 		# (training stays in one part of a map: out of pills there it went on with a member at 0 HP
@@ -2900,6 +2932,7 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _supply_tries := {}   # "map/arrived/銀丹 held": walks to a supplier from there
 var _foe_best := 1 << 30   # the lowest the foes' HP went in this battle
 var _foe_still := 0   # party turns since it went lower
 var _battles_on := {}   # "map/var4" -> battles fought there at that point of the story
@@ -3100,6 +3133,17 @@ func _sells_pills(m: String) -> bool:
 
 
 ## Fewer than 10 HP pills held (C5B's battles take two members down between two doors).
+## Short of the pills a supplier gives for nothing, with one within two doors.
+func _short_near_supplier(f: Node) -> bool:
+	if f.state.item_count(2) >= SUPPLY_SHORT or _no_shot(f) \
+			or int(_supply_tries.get("%s/%d/%d" % [f.map.id, _arrived_on, f.state.item_count(2)], 0)) >= 3:
+		return false
+	if SUPPLIERS.has(f.map.id):
+		return true
+	var sup := _hops(f.map.id, SUPPLIERS.keys(), _arrived_on)
+	return not sup.is_empty() and int(sup[2]) <= 2
+
+
 func _pills_low(f: Node) -> bool:
 	# (20: the way back to the shops can take ten battles, I52 to I10 at 830, five doors: the
 	# party set out with 13 and arrived with none, one member down, s149)

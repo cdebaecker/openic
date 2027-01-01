@@ -1371,6 +1371,15 @@ func _plan_shopping(shop: Dictionary) -> void:
 					money -= SYS.item_price(alt) * 100
 					buys.append({"code": alt, "qi": 2})
 					have += 100
+				# cheap rounds: hundreds more, up to 500 held, while they cost a tenth of the money
+				# (handgun rounds at 1 HD, 100 a trip: each training stint on E50 ended six doors back
+				# at E10 for more, s121)
+				var h := 0
+				while have < 500 and h < 4 and SYS.item_price(alt) * 100 <= money / 10:
+					money -= SYS.item_price(alt) * 100
+					buys.append({"code": alt, "qi": 2})
+					have += 100
+					h += 1
 				# then tens while the money lasts, up to the gunners' shots (at least 50 rounds)
 				var n := 0
 				while SYS.item_price(alt) * 10 <= money and n < 30 \
@@ -2115,8 +2124,11 @@ func _plan(f: Node, g: Dictionary) -> int:
 		if d == -1:
 			d = _plan_pass(f, g, false)
 		_no_walls = false
-	if d == -1 and g["kind"] == "trigger" and _dest(f.map.triggers[int(g["i"])]) != "":
+	if d == -1 and g["kind"] == "trigger" and (_dest(f.map.triggers[int(g["i"])]) != "" \
+			or str(g["why"]).begins_with("walkthrough") or str(g["why"]).begins_with("round")):
 		# a closed automatic door (B51 -> B2B): its opener, a scripted spot beside it, first
+		# (a scripted door too: E50's t1, the gate t2 in front of it opens, t3 behind closes it;
+		# once closed the walkthrough's door had no path, s121)
 		var op := _opener(f, int(g["i"]))
 		if op >= 0:
 			var lead = f.field.act[0]

@@ -817,6 +817,11 @@ func _field_turn(f: Node) -> void:
 			_say("FAIL the story went back to %d on %s: no walkthrough step there" % [v4, f.map.id])
 			_done = true
 			return
+		if str(_reaching.get("why", "")) == "fight" and str(_reaching.get("key", "")) != "":
+			# an enemy on the map that beat the party: not before three levels more (the game back
+			# at the save each time, I52's actor 3 three times at 830, s148)
+			_fight_lost[str(_reaching["key"])] = _levels(f).min()
+			_say("lost to %s: again from level %d" % [_reaching["key"], _levels(f).min() + 3])
 		_lost[_cur_step] = int(_lost.get(_cur_step, 0)) + 1
 		_counts["lost"] += 1
 		_crossed = ["", -1]   # (the losing door is not crossed: E50's t1, lost, taken for done on E10, s122)
@@ -1716,7 +1721,10 @@ func _next_goal(f: Node) -> Dictionary:
 			if o + 8 <= recs.size() and not f.state.chest_open(recs[o + 5]) and not unfit \
 					and int(_chest_tries.get("%s/%d" % [key, _var4()], 0)) < 3:
 				why = "chest"
-		elif a.type == 4 and not _fought.has("%s/%d" % [key, _var4()]) and _hp_ratio(f) > 0.5 and not unfit:
+		elif a.type == 4 and not _fought.has("%s/%d" % [key, _var4()]) and _hp_ratio(f) > 0.5 and not unfit \
+				and _levels(f).min() >= int(_fight_lost.get(key, -99)) + 3:
+			# (one that beat the party: again three levels on, the loss took back what was earned
+			# since the save: I52's actors 8 and 3 at 830, 4000-5000 HP each, s148)
 			why = "fight"
 		if why == "":
 			continue
@@ -2783,6 +2791,7 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _fight_lost := {}   # "map/actor" -> the party's lowest level when it lost to that enemy
 var _block_at := []   # [step, map, var4] of the block the run started from (the save till the bot's own)
 var _back_looks := 0   # doors tried to find the way back to the walkthrough's map (reset on it)
 var _still := {}   # "map/trigger/var4" -> times a door fired without moving the party

@@ -682,6 +682,30 @@ func _battle_cmd(p: Dictionary) -> void:
 					f.state.item_count(int(g[0])) + f.state.item_count(int(g[0]) | 0x100), int(g[1])]])
 			_say("battle: nobody can attack (rounds held/a shot %s), the party flees" % " ".join(held))
 	var BMm = f._battle.BM
+	if int(p["attempt"]) == 0 and int(_battle_choice["cmd"]) != 5:
+		# a partner below 40 % of its HP (not down) while this member is not: a pill for the
+		# partner, as a player passes one (the game's auto command heals only the member whose
+		# turn it is: event battle 8 on I5X lost with 48 銀丹 held, one member down, s149)
+		var ids: Array = SYS.party(f.state)
+		var worst := -1
+		var worst_r := 0.4
+		for m: int in ids.size():
+			var c: int = ids[m]
+			if m == int(p["idx"]) or c < 0 or c > 7:
+				continue
+			var hpm: int = BMm.br_get16(b, m, BMm.R.HP)
+			var mx: int = maxi(1, f.state.le16(GameState.OFF_CHARS + 40 * c + 12))
+			if hpm > 0 and float(hpm) / mx < worst_r:
+				worst = m
+				worst_r = float(hpm) / mx
+		if worst >= 0:
+			for code in [4, 3, 2, 1]:
+				if f.state.item_count(code) > 0:
+					_battle_choice = {"cmd": 5, "spell": 0, "item": code, "target": worst}
+					break
+	if int(_battle_choice["cmd"]) == 5 and int(_battle_choice["item"]) in [3, 4] and not int(b.get("event", 0)) \
+			and f.state.item_count(2) > 0:
+		_battle_choice["item"] = 2   # (金丹 and 神丹 kept for the event battles)
 	var hp_now: int = BMm.br_get16(b, int(p["idx"]), BMm.R.HP)
 	if _turn_hp.has(int(p["idx"])) and int(_turn_hp[int(p["idx"])]) - hp_now > _hit_max:
 		_hit_max = int(_turn_hp[int(p["idx"])]) - hp_now   # the most HP a member lost between two turns
@@ -690,8 +714,11 @@ func _battle_cmd(p: Dictionary) -> void:
 		var foes := []
 		for e: int in BMm._list_alive(b, 3, 5):
 			foes.append("%d:%d" % [e, BMm.br_get16(b, e, BMm.R.HP)])
-		_say("  battle turn: member %d HP %d, foes %s, pills %s, choice %s" % [int(p["idx"]),
-			BMm.br_get16(b, int(p["idx"]), BMm.R.HP), " ".join(foes),
+		var mates := []
+		for m: int in 3:
+			mates.append(BMm.br_get16(b, m, BMm.R.HP))
+		_say("  battle turn: member %d HP %d (party %s), foes %s, pills %s, choice %s" % [int(p["idx"]),
+			BMm.br_get16(b, int(p["idx"]), BMm.R.HP), str(mates), " ".join(foes),
 			str([1, 2, 3, 4].map(func(c: int) -> int: return f.state.item_count(c))), str(_battle_choice)])
 	var want: int = (p["codes"] as Array).find(int(_battle_choice["cmd"]))
 	if want < 0:
@@ -1460,6 +1487,14 @@ func _plan_shopping(shop: Dictionary) -> void:
 					n += 1
 	for t in pill_tens:
 		buys.append({"code": pill_kept, "qi": 1})
+	# 金丹 one by one when the hits are over 150 (its ten cost 60 000): event battle 8 on I5X at
+	# 830 hits for 200-300, 銀丹 heals 100, three tries lost with the enemy at 38-1480 HP, s150
+	if sold.has(3) and _hit_max > 150:
+		var g := 0
+		while st.item_count(3) + g < 10 and SYS.item_price(3) <= money / 3:
+			money -= SYS.item_price(3)
+			buys.append({"code": 3, "qi": 0})
+			g += 1
 	for code in [4, 3, 2, 1, 6, 5]:   # pills: HP +9999 / 300 / 100 / 50, MP +200 / 50
 		if sold.has(code) and st.item_count(code) < 10 and SYS.item_price(code) * 10 <= money / 2:
 			money -= SYS.item_price(code) * 10
@@ -2989,7 +3024,9 @@ func _sells_pills(m: String) -> bool:
 
 ## Fewer than 10 HP pills held (C5B's battles take two members down between two doors).
 func _pills_low(f: Node) -> bool:
-	return f.state.item_count(1) + f.state.item_count(2) + f.state.item_count(3) + f.state.item_count(4) < 10
+	# (20: the way back to the shops can take ten battles, I52 to I10 at 830, five doors: the
+	# party set out with 13 and arrived with none, one member down, s149)
+	return f.state.item_count(1) + f.state.item_count(2) + f.state.item_count(3) + f.state.item_count(4) < 20
 
 
 ## A member below half its HP (or down) and no HP pill left to raise it.

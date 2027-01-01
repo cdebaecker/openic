@@ -1053,6 +1053,7 @@ func _field_turn(f: Node) -> void:
 				for j: int in SUPPLIERS[f.map.id]:
 					if j < f.events.n_actors and f.field.act[j].visible == 0x80:
 						_say("pills low: to %s's actor %d, who gives them" % [f.map.id, j])
+						_backs = 0   # (the walks back from it are the supplies', not the party taken off the map, s161)
 						await _reach(f, {"kind": "actor", "i": j, "why": "supplies"})
 						return
 			else:

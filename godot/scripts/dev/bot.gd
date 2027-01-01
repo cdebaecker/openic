@@ -926,7 +926,9 @@ func _field_turn(f: Node) -> void:
 		_unfit_checked = ""
 	var pills_low: bool = _pills_low(f) and f.state.money() != _pills_trip_money   # (once, if nothing was bought)
 	if _errand.is_empty() and (_ammo_low(f) or unfit or pills_low) and f.state.money() >= 300 \
-			and (_ammo_checked != _probed_key(f) or (unfit and _unfit_checked != _probed_key(f))):
+			and (_ammo_checked != _probed_key(f) or (unfit and (_unfit_checked != _probed_key(f) or not _grind.is_empty()))):
+		# (training stays in one part of a map: out of pills there it went on with a member at 0 HP
+		# and 21 000 HD, E50 at 660, s109)
 		_probe(f)
 		_ammo_checked = _probed_key(f)
 		if unfit:
@@ -935,6 +937,24 @@ func _field_turn(f: Node) -> void:
 		if (pills_low or _pills_out(f)) and not _ammo_low(f) and not _no_shot(f):
 			pool_a = SHOPS.filter(func(m: String) -> bool: return _sells_pills(m))   # (A02 sells none)
 		var near_a := _hops(f.map.id, pool_a, _arrived_on)
+		if near_a.is_empty() and pool_a != SHOPS:
+			near_a = _hops(f.map.id, SHOPS, _arrived_on)   # (a shop not looked at yet may sell them)
+		if near_a.is_empty() and unfit:
+			# no way known to a shop: the doors not crossed at this point of the story, nearest first,
+			# as a player looks for the way (EK6's t1 is E30 in the map data, E20 from 660: from E50
+			# the shops were out of reach, the party trained on with pills out)
+			var ex := _explore_door(f)
+			_say("unfit (pills out %s, no shot %s) on %s/%d: no shops known from here%s" % [_pills_out(f), _no_shot(f),
+				f.map.id, _arrived_on, (", trying %s/t%d" % [ex[0], ex[1]]) if not ex.is_empty() else ", nothing left to try"])
+			if ex.is_empty() and _trace:
+				_say("  edges %s/%d %s; E31/7 %s; E31 parts %s; links %s" % [f.map.id, _arrived_on,
+					str(_edges(f.map.id, _arrived_on)), str(_edges("E3X", 1)), str(_regions.get("E3X", [])),
+					str(_links.keys())])
+			if not ex.is_empty():
+				_unfit_checked = ""
+				_explored["%s/%d/%d" % [ex[0], ex[1], _var4()]] = true
+				await _reach(f, {"kind": "trigger", "i": int(ex[2]), "why": "looking for the shops"})
+				return
 		if not near_a.is_empty() and (int(near_a[2]) <= 8 or unfit):
 			_say("%s: to the shops (%s, %d doors)" % ["ammunition low" if _ammo_low(f) else \
 				("hurt, no pills" if _pills_out(f) else "pills low"),
@@ -1155,7 +1175,10 @@ func _field_turn(f: Node) -> void:
 					and ((to_t != "" and to_t != map_t) or f.field.last_trigger != n):
 				# a door to another map that only ran a scene (A3B's t1 after 510: a talk first):
 				# the step again, not the next one on the wrong map
-				_door_retry += 1
+				# (a walk a random battle ended is not a try: E31's t7 at 660, five battles on the way
+				# and the step was taken for done, the next one fired E31's own t1, s112)
+				if not _last_what.begins_with("fought"):
+					_door_retry += 1
 				if _door_retry <= 4:
 					_step = _cur_step
 					_hist.pop_back()
@@ -2469,6 +2492,59 @@ func _far_cell(f: Node) -> Vector2i:
 	return Vector2i(last.x, last.y)
 
 
+var _explored := {}   # "map/trigger/var4": doors tried when no shop was known
+
+
+## The nearest door (by the known graph) whose destination at this point of the story was never
+## seen: [its map, its trigger, the trigger to walk to on this map], or [].
+func _explore_door(f: Node) -> Array:
+	var seen := {}
+	var q := [[f.map.id, _arrived_on, -1]]
+	var v4 := _var4()
+	# never the walkthrough's own doors ahead (E50's t1 is event battle 6, the one trained for)
+	var ahead := {}
+	# (the step now and the one trained for only: a range of steps took in E50's t0, the way back)
+	for k in [_step, int(_grind.get("step", -1))]:
+		if k >= 0 and k < _route.size() and _route[k].begins_with("t") and _route[k].substr(1).is_valid_int():
+			ahead["%s/%s" % [_walk_map, _route[k].substr(1)]] = true
+	# this map's scripted triggers not tried yet first, as a player tries the spots (EK6's t0 is the
+	# way to E20 at 660, a script's warp: not a door in the map data)
+	for k in f.map.triggers.size():
+		var sk0 := "%s/%d" % [f.map.id, k]
+		if _dest(f.map.triggers[k]) == "" and not _links.has(sk0) and not ahead.has(sk0) \
+				and not _explored.has("%s/%d" % [sk0, v4]) and not _dead.has("%s/%d" % [sk0, v4]) \
+				and _plan_pass(f, {"kind": "trigger", "i": k, "why": "looking for the shops"}, false) >= 0:
+			return [f.map.id, k, k]
+	while not q.is_empty() and seen.size() < 400:
+		var cur: Array = q.pop_front()
+		var m: String = cur[0]
+		var sk := "%s/%d" % [m, cur[1]]
+		if seen.has(sk):
+			continue
+		seen[sk] = true
+		for e in _edges(m, int(cur[1])):
+			var dk := "%s/%d" % [m, e[0]]
+			var first: int = int(cur[2]) if int(cur[2]) >= 0 else int(e[0])
+			var now: Array = _links_now.get(dk, [])
+			if ahead.has(dk):
+				continue   # (not through it either: E5B is behind it)
+			if str(e[1]) != m and (now.is_empty() or int(now[1]) != v4) \
+					and not _explored.has("%s/%d" % [dk, v4]):
+				return [m, int(e[0]), first]
+			var arr_n := int(e[2])
+			if arr_n < 0:
+				# a learnt link's arrival: the door there that led here (E31's t0 -> E3X: E3X's t1;
+				# the part of the map a save was loaded in had no t0, nothing was left to try, s117)
+				for k2: String in _links:
+					if k2.begins_with(str(e[1]) + "/") and str(_links[k2]) == m:
+						arr_n = k2.substr(str(e[1]).length() + 1).to_int()
+						break
+			q.append([str(e[1]), arr_n, first])   # (inner doors too: E31's parts)
+	if _trace:
+		_say("  door search saw %s" % str(seen.keys()))
+	return []
+
+
 func _region_of(m: String, arr: int) -> Dictionary:
 	for r: Dictionary in _regions.get(m, []):
 		if r.has(arr):
@@ -2551,7 +2627,9 @@ func _probe(f: Node) -> void:
 		r[_arrived_on] = true
 	for k in f.map.triggers.size():
 		var t: Dictionary = f.map.triggers[k]
-		if _dest(t) == "" or (_noway.get(key, {}) as Dictionary).has(k):
+		# (a scripted trigger walked through as a door counts: E31's t0 back to E3X was in no part of
+		# the map, and from E50 no shop was known, s115)
+		if (_dest(t) == "" and not _links.has("%s/%d" % [f.map.id, k])) or (_noway.get(key, {}) as Dictionary).has(k):
 			continue
 		# (probes plan without the walls: people walked into split C00 in two, its door to F60
 		# "unreachable")

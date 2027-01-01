@@ -1037,7 +1037,10 @@ func _field_turn(f: Node) -> void:
 		var goal := ""
 		if not to.is_empty():
 			var from_home := _hops(_errand["home"], [to[0]], int(_errand["arr"]))
-			if not from_home.is_empty() and int(from_home[2]) <= int(_errand["maxd"]):
+			# (a shop the way from home does not know, found from here: I20's spot t6 set the party
+			# down beside I10-I12's doors, and the trip went home with none, s139)
+			if (not from_home.is_empty() and int(from_home[2]) <= int(_errand["maxd"])) \
+					or (from_home.is_empty() and int(to[2]) <= 2):
 				goal = to[0]
 		if goal != "":
 			pass
@@ -1097,6 +1100,18 @@ func _field_turn(f: Node) -> void:
 			_say("FAIL taken off the walkthrough's map %s 12 times at step %d" % [_walk_map, _step])
 			_done = true
 			return
+		if back < 0 and _back_looks < 40:
+			# no way known back: the doors and spots not tried at this point of the story, as a
+			# player looks for the way (I20's main part is left by a spot, I11 -> I20 -> ? at 830, s140)
+			var ex := _explore_door(f)
+			if not ex.is_empty():
+				_back_looks += 1
+				_backs -= 1
+				_say("no known door back from %s to %s: trying %s/t%d" % [f.map.id, _walk_map, ex[0], ex[1]])
+				if str(ex[0]) == f.map.id:
+					_explored["%s/%d/%d" % [ex[0], ex[1], _var4()]] = true
+				await _reach(f, {"kind": "trigger", "i": int(ex[2]), "why": "looking for the way back"})
+				return
 		if back < 0:
 			_say("FAIL on %s, the walkthrough is on %s: no known door back" % [f.map.id, _walk_map])
 			_say("  arrived on %d, region %s, edges %s, F60 edges %s, links %s" % [_arrived_on,
@@ -2065,6 +2080,7 @@ func _reach(f: Node, g: Dictionary) -> void:
 				_dead[sk] = true
 	if str(g["why"]).begins_with("walkthrough") and _field() == f and f.map != null:
 		_backs = 0
+		_back_looks = 0
 		_walk_map = f.map.id
 		_walk_var4 = _var4()
 	_last_what = what
@@ -2688,6 +2704,7 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _back_looks := 0   # doors tried to find the way back to the walkthrough's map (reset on it)
 var _still := {}   # "map/trigger/var4" -> times a door fired without moving the party
 var _warps := {}   # "map/arrival/spot" -> the trigger a scripted spot's warp put the party on
 

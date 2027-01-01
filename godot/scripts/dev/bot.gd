@@ -81,6 +81,8 @@ var _done := false
 var _title_mode := false
 var _shop_plan: Array = []      # {cat, code, qi}: the buys left in the open shop
 var _shop_planned := false
+var _sell_slots := []   # bag slots to sell at this counter before buying (the 40 item slots full)
+var _selling := false
 var _equip_plan: Array = []     # {slot, row, code, char}: equipment bought, to put on
 var _equip_slot := -1
 var _saved := {}                # the bot's state at its last save: {step, map, talked}
@@ -547,6 +549,13 @@ func _menu(p: Dictionary) -> void:
 			_answers = []
 		await _pick_rows(p, 0)
 		return
+	if win == "shopQty" and _selling:
+		await _pick_rows(p, mini(4, int(p.get("n", p.get("count", 5))) - 1))   # all of them
+		return
+	if win == "confirm" and _selling:
+		_say("shop: sell %s" % str(_sell_slots.pop_front()))
+		await _pick_rows(p, 0)
+		return
 	if win == "shopQty" and not _shop_plan.is_empty():
 		await _pick_rows(p, int(_shop_plan[0]["qi"]))
 		return
@@ -573,7 +582,24 @@ func _list(p: Dictionary) -> void:
 			_shop_planned = true
 			_plan_shopping(p["shop"])
 		want = int(_shop_plan[0]["cat"]) if not _shop_plan.is_empty() else -1
+		if not _sell_slots.is_empty():
+			var cats: Array = p["shop"]["categories"]
+			for k in cats.size():
+				if cats[k].get("sell", false):
+					want = k
+					_selling = true
+					break
+			if not _selling:
+				_sell_slots = []
 		if want < 0:
+			await _press("cancel")
+			return
+	elif win == "shopList" and p.has("sell"):
+		var slots: Array = p["sell"]
+		want = -1 if _sell_slots.is_empty() else slots.find(int(_sell_slots[0]))
+		if want < 0:
+			_sell_slots = []
+			_selling = false
 			await _press("cancel")
 			return
 	elif win == "shopList" and p.has("codes"):
@@ -720,6 +746,8 @@ func _field_turn(f: Node) -> void:
 		_write_block(f, ap)
 		_say("dumped %s (var4 %d)" % [ap, _var4()])
 	_shop_planned = false
+	_sell_slots = []
+	_selling = false
 	_shop_plan = []
 	_save_done = false
 	_menu_key = ""   # a menu met again in a later script starts from its first item again (yes)
@@ -1421,6 +1449,36 @@ func _plan_shopping(shop: Dictionary) -> void:
 			_equip_plan.append({"slot": b["slot"], "row": b["row"], "code": b["code"], "char": b["char"]})
 	# the lists are walked category by category, in the plan's order within each
 	_shop_plan.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return a["cat"] < b["cat"])
+	# room in the bag: the 40 item slots full refuse a buy ("full", f_80c6a; s137 bought nothing at
+	# B11 for hours with 48 items held). Spare weapons and armour are sold first, the cheapest first,
+	# for the new codes and the gear a new piece takes off (two more).
+	_sell_slots = []
+	var free := 0
+	var held := {}
+	for i in 40:
+		if SYS.slot_count(st, i) == 0 or not (SYS.slot_code(st, i) & 0xff):
+			free += 1
+		else:
+			held[SYS.slot_code(st, i)] = true
+	var need := 0
+	var new_codes := {}
+	for x: Dictionary in _shop_plan:
+		if not held.has(int(x["code"])) and not new_codes.has(int(x["code"])):
+			new_codes[int(x["code"])] = true
+			need += 1
+	if not _shop_plan.is_empty() and need + 2 > free:
+		var spare := []
+		for i in 40:
+			var c := SYS.slot_code(st, i)
+			if SYS.slot_count(st, i) > 0 and (c & 0xff) and (c >> 8) >= 2 and not SYS.is_key_item(c) \
+					and not new_codes.has(c) and SYS.item_price(c) > 0:
+				spare.append(i)
+		spare.sort_custom(func(a: int, b: int) -> bool:
+			return SYS.item_price(SYS.slot_code(st, a)) < SYS.item_price(SYS.slot_code(st, b)))
+		_sell_slots = spare.slice(0, need + 2 - free)
+		if not _sell_slots.is_empty():
+			_say("shop: %d slots free for %d new, selling %s" % [free, need,
+				", ".join(_sell_slots.map(func(i: int) -> String: return _item_name(SYS.slot_code(st, i))))])
 	_say("shop: %d HD, plan %s%s" % [st.money(), str(_shop_plan.map(func(x: Dictionary) -> String:
 		return "%s x%d" % [_item_name(int(x["code"])), SYS.QUANTITIES[int(x["qi"])]])),
 		(", later " + ", ".join(later)) if not later.is_empty() else ""])
@@ -1645,6 +1703,7 @@ func _next_goal(f: Node) -> Dictionary:
 func _reach(f: Node, g: Dictionary) -> void:
 	var map0: String = f.map.id
 	var defeats0 := int(f.get_meta("defeats", 0))
+	var var40 := _var4()   # (a door's story script can set the next milestone on the way)
 	_reaching = g
 	var talks0: int = f.events.talks
 	var battles0: int = _counts["battles"]
@@ -1954,7 +2013,9 @@ func _reach(f: Node, g: Dictionary) -> void:
 		# (not across a battle lost: the save restored is not where the door leads; C5B's t1, event
 		# battle 3's door, was taken for a way to C10 and the next shopping trip walked into it)
 		_links["%s/%d" % [map0, i]] = f.map.id
-		_links_now["%s/%d" % [map0, i]] = [f.map.id, _var4()]
+		# (at the milestone it was crossed at: I30's t4 at 820 arrived on A0R at 830, and shopping
+		# trips at 830 took it for the way to A0R, s138)
+		_links_now["%s/%d" % [map0, i]] = [f.map.id, var40]
 		_last_door = [map0, i]
 	elif is_instance_valid(f) and _field() == f and f.map != null and f.map.id == map0:
 		var ld = f.field.act[0]
@@ -2600,7 +2661,8 @@ func _edges(m: String, arr := -1) -> Array:
 		direct[e[0]] = true
 		var now: Array = _links_now.get("%s/%d" % [m, e[0]], [])
 		if not now.is_empty() and int(now[1]) == _var4() and str(now[0]) != str(e[1]):
-			if (r.is_empty() or r.has(e[0])) and not _dead.has("%s/%d/%d" % [m, e[0], _var4()]):
+			if (r.is_empty() or r.has(e[0])) and not _dead.has("%s/%d/%d" % [m, e[0], _var4()]) \
+					and not _still.has("%s/%d/%d" % [m, e[0], _var4()]):
 				l.append([e[0], now[0], -1])
 			continue
 		if int(e[2]) == -2:
@@ -2611,7 +2673,8 @@ func _edges(m: String, arr := -1) -> Array:
 			l.append([e[0], e[1], e[2]])
 	for k: String in _links:
 		var t := k.substr(m.length() + 1).to_int()
-		if k.begins_with(m + "/") and not direct.has(t) and (r.is_empty() or r.has(t)):
+		if k.begins_with(m + "/") and not direct.has(t) and (r.is_empty() or r.has(t)) \
+				and not _dead.has("%s/%d" % [k, _var4()]) and not _still.has("%s/%d" % [k, _var4()]):
 			l.append([t, _links[k], -1])
 	if RIDES.has(m) and (r.is_empty() or r.has(1) or arr == 1) and not _dead.has("%s/1/%d" % [m, _var4()]):
 		for st: String in RIDES:
@@ -2683,7 +2746,10 @@ func _probe(f: Node) -> void:
 		var t: Dictionary = f.map.triggers[k]
 		# (a scripted trigger walked through as a door counts: E31's t0 back to E3X was in no part of
 		# the map, and from E50 no shop was known, s115)
-		if (_dest(t) == "" and not _links.has("%s/%d" % [f.map.id, k])) or (_noway.get(key, {}) as Dictionary).has(k):
+		# (a ride station's terminal t1 counts: AK2's ride was left out of the part from t0, and
+		# shopping for pills at 800 bought a suit at A02 again and again, s136)
+		if (_dest(t) == "" and not _links.has("%s/%d" % [f.map.id, k]) and not (RIDES.has(f.map.id) and k == 1)) \
+				or (_noway.get(key, {}) as Dictionary).has(k):
 			continue
 		# (probes plan without the walls: people walked into split C00 in two, its door to F60
 		# "unreachable")
@@ -2892,7 +2958,12 @@ func _door_to(f: Node, to: String) -> int:
 			return _arrived_on
 	for k in f.map.triggers.size():
 		var t: Dictionary = f.map.triggers[k]
-		if _links.get("%s/%d" % [f.map.id, k], "") == to:
+		var lk := "%s/%d" % [f.map.id, k]
+		# (not a link that fired without moving the party at this point of the story: I30's t4
+		# took the party to A0R by callMain at 820 only; shopping trips at 830 fired it 40 times, s135)
+		if _dead.has("%s/%d" % [lk, _var4()]) or _still.has("%s/%d" % [lk, _var4()]):
+			continue
+		if _links.get(lk, "") == to:
 			return k
 		if _dest(t) == to and not (int(t["flags"]) & 0x80):
 			return k

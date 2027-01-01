@@ -719,6 +719,7 @@ func _shop_sell(shop: Dictionary) -> void:
 	var top := 0
 	while true:
 		var e: Array = screens.item_entries(2)
+		BotView.ctx = {"sell": (e[1] as Array).map(func(row: Dictionary) -> int: return int(row["slot"]))}
 		var r: Dictionary = await ui.run_list(lw, 0, -1, top, 1, 8, e[0], true)
 		top = r["top"]
 		var k: int = r["index"]

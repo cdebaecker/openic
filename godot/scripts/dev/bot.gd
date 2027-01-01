@@ -1133,7 +1133,26 @@ func _field_turn(f: Node) -> void:
 				if _last_what.begins_with("NO PATH"):
 					_no_way(f, k)   # another way next turn
 				return
-	if f.map.id != _walk_map:
+	if not _grind.is_empty() and _grind.has("at") and _errand.is_empty() and _step >= int(_grind["step"]) \
+			and f.map.id != str(_grind["at"]) and not _grind.has("on_at"):
+		# training moved to a map with battles: there first
+		var hop := _first_hop(f, str(_grind["at"]))
+		if hop >= 0:
+			_backs = 0
+			await _reach(f, {"kind": "trigger", "i": hop, "why": "training (to %s)" % _grind["at"]})
+			return
+		_grind.erase("at")
+	if not _grind.is_empty() and _grind.has("at") and f.map.id == str(_grind["at"]):
+		_grind["on_at"] = true
+	elif not _grind.is_empty() and _grind.has("on_at") and _errand.is_empty():
+		# out by the door for the battles' return: straight back in
+		_grind.erase("on_at")
+		var hop2 := _first_hop(f, str(_grind["at"]))
+		if hop2 >= 0:
+			_backs = 0
+			await _reach(f, {"kind": "trigger", "i": hop2, "why": "training (back in %s)" % _grind["at"]})
+			return
+	if f.map.id != _walk_map and not (not _grind.is_empty() and _grind.has("at") and f.map.id == str(_grind["at"])):
 		var back := _first_hop(f, _walk_map)
 		_backs += 1
 		if _backs > 12:
@@ -1219,6 +1238,23 @@ func _field_turn(f: Node) -> void:
 			await _reach(f, {"kind": "trigger", "i": _arrived_on, "why": "training (lv %d of %d): out" % [lv,
 				int(_grind["base"]) + int(_grind["gain"])]})
 			if not _last_what.begins_with("NO PATH"):
+				return
+		if lv < int(_grind["base"]) + int(_grind["gain"]) and int(_grind["trips"]) < 40 and not _grind.has("at"):
+			# no battles here (IK5 at 830: six trips and no experience, training done at the same
+			# levels, event battle 8 lost again, s151): the map with the most battles at this point
+			# of the story
+			var best := ""
+			var bn := 2
+			for bk: String in _battles_on:
+				var parts := bk.split("/")
+				if parts[1].to_int() == _var4() and parts[0] != f.map.id and not SHOPS.has(parts[0]) \
+						and int(_battles_on[bk]) > bn and not _hops(f.map.id, [parts[0]], _arrived_on).is_empty():
+					best = parts[0]
+					bn = int(_battles_on[bk])
+			if best != "":
+				_grind["at"] = best
+				_grind["gained"] = int(_grind["trips"])
+				_say("training: no battles on %s, to %s (%d battles there)" % [f.map.id, best, bn])
 				return
 		_say("training done before step %d: levels %s (%d trips)" % [_step, str(_levels(f)), int(_grind["trips"])])
 		_grind = {}
@@ -2272,6 +2308,9 @@ func _settle(f: Node) -> void:
 			_in_battle = false
 			_say("battle over on %s: HP %s lv %s money %d" % [g.map.id if g.map else "-", str(_hp(g)), str(_levels(g)),
 				g.state.money()])
+			if g.map:
+				var bk := "%s/%d" % [g.map.id, _var4()]
+				_battles_on[bk] = int(_battles_on.get(bk, 0)) + 1
 			_fleeing = false
 			if g.map and int(g.get_meta("defeats", 0)) <= _battle_start:
 				# the most HP a member lost in one battle here: the field heal keeps more than that
@@ -2826,6 +2865,7 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _battles_on := {}   # "map/var4" -> battles fought there at that point of the story
 var _fight_lost := {}   # "map/actor" -> the party's lowest level when it lost to that enemy
 var _block_at := []   # [step, map, var4] of the block the run started from (the save till the bot's own)
 var _back_looks := 0   # doors tried to find the way back to the walkthrough's map (reset on it)

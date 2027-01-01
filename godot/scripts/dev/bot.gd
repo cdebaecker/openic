@@ -31,6 +31,9 @@ const ARROWS := ["ui_up", "ui_right", "ui_down", "ui_left"]
 ## frames without progress before a field goal is given up
 const GIVE_UP := 3000
 ## The maps whose people open a shop (builtin 35 service(n), n >= 2; sweep 10's list)
+## The pharmacies (their counters run service(3), the 薬／護符の店; H21 runs all three): the
+## shops that sell HP pills, as their signs say.
+const PHARMACIES := ["B12", "C12", "E12", "F12", "H21", "I12"]
 const SHOPS := ["A02", "B11", "B12", "C10", "C11", "C12", "E10", "E11", "E12", "F10", "F11", "F12", "H21",
 	"I10", "I11", "I12"]
 
@@ -44,7 +47,11 @@ var _menu_pick := 0
 var _ride_goal := ""   # the map a walk off the walkthrough heads for (the rail's menu answer)
 var _spot_rot := {}   # "map/trigger" -> the next answer for a scripted spot's menu off the walkthrough
 var _chest_tries := {}   # "map/actor/var4" -> tries at a chest that stays closed
-var _walls := {}   # "map/var4" -> cells of people who talk at every step and never move
+var _from_walk := ""   # the walkthrough's map of an auto_ block (its save point may be elsewhere)
+var _auto_dump := false   # a block to write at the next field turn
+var _auto_var4 := 0       # the milestone of the last one
+var _walls := {}   # "map/var4" -> {actor: true}: people walked into on the way elsewhere
+var _no_walls := false
 var _door_retry := 0   # a walkthrough door crossed again after it only ran a scene
 var _reaching := {}   # the goal being walked to (for the menus met on the way)
 var _held := -1                 # the arrow held (index in ARROWS)
@@ -139,6 +146,7 @@ func _ready() -> void:
 			get_tree().quit()
 			return
 	_route = StoryRoute.parse(spec)
+	_links_from_notes(spec)
 	DirAccess.make_dir_recursive_absolute(_out)
 	_speed = speed
 	Settings.game_speed = speed
@@ -147,6 +155,11 @@ func _ready() -> void:
 		# development: on from one of the bot's milestone dumps (the walkthrough from the step
 		# after that dump)
 		_step = _route.find("dump=" + _from.get_file()) + 1
+		if _from.get_file().begins_with("auto_"):
+			# auto_<step>_<walkthrough's map>.block: the save point may be off the walkthrough's map
+			var parts := _from.get_file().get_basename().split("_")
+			_step = parts[1].to_int()
+			_from_walk = parts[2] if parts.size() > 2 else ""
 		_visit_map = "-"
 		_main.show_screen("field", {"block": _from})
 	else:
@@ -154,6 +167,25 @@ func _ready() -> void:
 	await _run()
 	_say("end map %s var4 %d steps %d/%d %s" % [_map_id(), _var4(), _step, _route.size(), JSON.stringify(_counts)])
 	Audio.quit(0)
+
+
+## The walkthrough's notes name where its doors lead ("t15  # F60 -> F00"): script doors whose
+## destination the map files do not give are ways for the planner from the start, as if crossed
+## (a run from a block saved on C10 had no way back to F00).
+func _links_from_notes(spec: String) -> void:
+	var re := RegEx.create_from_string("^t(\\d+)\\s+#\\s*([A-Z0-9]{3})\\s*->\\s*([A-Z0-9]{3})")
+	for part in spec.split("+@"):
+		var path := part.trim_prefix("@")
+		if not path.is_absolute_path():
+			path = ProjectSettings.globalize_path("res://").path_join("..").path_join(path).simplify_path()
+		if not FileAccess.file_exists(path):
+			continue
+		for line in FileAccess.get_file_as_string(path).split("\n"):
+			var m := re.search(line.strip_edges())
+			if m != null:
+				var key := "%s/%s" % [m.get_string(2), m.get_string(1)]
+				if not _links.has(key):
+					_links[key] = m.get_string(3)
 
 
 func _say(t: String) -> void:
@@ -467,7 +499,7 @@ func _menu(p: Dictionary) -> void:
 		var who := -1
 		if f.state.item_count(int(_heal["code"])) > 0:
 			for slot in party.size():
-				if _member_hp(f, int(party[slot])) < float(_heal.get("below", 0.8)):
+				if _short(f, int(party[slot]), float(_heal.get("below", 0.8))):
 					who = slot
 					break
 		if who < 0:
@@ -504,6 +536,8 @@ func _menu(p: Dictionary) -> void:
 				"walk_map": _walk_map, "progress": _progress(_field()) if _field() != null else 0}
 			_say("saved on %s at step %d" % [_map_id(), _step])
 			_want_save = false
+			if _var4() > _auto_var4:
+				_auto_dump = true   # on the field, a block to start later runs from
 		else:
 			_step = int(_saved["step"])
 			_talked = _saved["talked"].duplicate()
@@ -618,6 +652,18 @@ func _battle_cmd(p: Dictionary) -> void:
 				held.append("%d:%s" % [c, "-" if g.is_empty() else "%d/%d" % [
 					f.state.item_count(int(g[0])) + f.state.item_count(int(g[0]) | 0x100), int(g[1])]])
 			_say("battle: nobody can attack (rounds held/a shot %s), the party flees" % " ".join(held))
+	var BMm = f._battle.BM
+	var hp_now: int = BMm.br_get16(b, int(p["idx"]), BMm.R.HP)
+	if _turn_hp.has(int(p["idx"])) and int(_turn_hp[int(p["idx"])]) - hp_now > _hit_max:
+		_hit_max = int(_turn_hp[int(p["idx"])]) - hp_now   # the most HP a member lost between two turns
+	_turn_hp[int(p["idx"])] = hp_now
+	if _trace:
+		var foes := []
+		for e: int in BMm._list_alive(b, 3, 5):
+			foes.append("%d:%d" % [e, BMm.br_get16(b, e, BMm.R.HP)])
+		_say("  battle turn: member %d HP %d, foes %s, pills %s, choice %s" % [int(p["idx"]),
+			BMm.br_get16(b, int(p["idx"]), BMm.R.HP), " ".join(foes),
+			str([1, 2, 3, 4].map(func(c: int) -> int: return f.state.item_count(c))), str(_battle_choice)])
 	var want: int = (p["codes"] as Array).find(int(_battle_choice["cmd"]))
 	if want < 0:
 		want = (p["codes"] as Array).find(2)   # defend
@@ -662,6 +708,14 @@ func _write_block(f: Node, path: String) -> void:
 
 
 func _field_turn(f: Node) -> void:
+	if _auto_dump and _out != "":
+		# the first save of a new milestone: a dump block (--bot-from=<out>/auto_<step>.block goes
+		# on from this step), the bot's own way past the route's dump= steps
+		_auto_dump = false
+		_auto_var4 = _var4()
+		var ap := _out.path_join("auto_%d_%s.block" % [_step, _walk_map])
+		_write_block(f, ap)
+		_say("dumped %s (var4 %d)" % [ap, _var4()])
 	_shop_planned = false
 	_shop_plan = []
 	_save_done = false
@@ -672,27 +726,10 @@ func _field_turn(f: Node) -> void:
 		await _settle(f)
 		_equip_plan = []
 		return
-	# a member below half HP: pills from the ITEM command (below 90 % before a step that lost a
-	# battle: the party goes into it whole)
-	var before_lost := _grind.is_empty() and _lost.keys().any(func(k: int) -> bool: return k >= _step and k - _step <= 4)
-	var code := _heal_code(f, 0.9 if before_lost else 0.5)
-	var pills := 0
-	for pc in [1, 2, 3, 4]:
-		pills += f.state.item_count(pc)
-	if pills < _heal_pills:
-		_heal_tries = 0   # the last one was taken: only a heal that did nothing counts as a try
-	_heal_pills = pills
-	if code and _heal_tries < 3:
-		_heal_tries += 1
-		_heal = {"code": code, "below": 0.9 if before_lost else 0.8}
-		_intent = 1   # ITEM
-		await _press("btn_return")
-		await _settle(f)
-		_heal = {}
+	if await _heal_now(f):
 		return
-	if not code:
-		_heal_tries = 0
 	if f.map.id != _visit_map:
+		_heal_tries = 0   # (three heals that did nothing stopped them for good: s108's training, a member at 0 HP)
 		if not _grind.is_empty():
 			# training: the map's enemies are back (they come back on each entry)
 			for k in _fought.keys():
@@ -702,6 +739,9 @@ func _field_turn(f: Node) -> void:
 			var rk := "%s/%d" % [f.map.id, f.field.last_trigger]
 			if not _links.has(rk):
 				_links[rk] = _visit_map
+			# the door arrived on leads back, now (E30's t1: E3B in the map data, a script's warp to E3X
+			# from 660; the bot shopping after a battle lost there found no way back, s106)
+			_links_now[rk] = [_visit_map, _var4()]
 		if not _errand.is_empty() and SHOPS.has(f.map.id):
 			# shopping: its people are talked to again (the shopkeeper opens the shop)
 			for k in _talked.keys():
@@ -838,8 +878,18 @@ func _field_turn(f: Node) -> void:
 	# off the walkthrough's map (a door crossed on the way, a scene that moved the party) with the
 	# story where it was: back through a door known to lead there
 	if _var4() != _walk_var4 or _walk_map == "":
-		_walk_map = f.map.id
+		_walk_map = f.map.id if _from_walk == "" else _from_walk
+		_from_walk = ""
 		_walk_var4 = _var4()
+	elif f.map.id != _walk_map and _crossed[0] == _walk_map and _step < _route.size() \
+			and _route[_step] == "t%d" % int(_crossed[1]):
+		# the walkthrough's door crossed on the way to something else (FK3's t1 on the way to actor 6:
+		# its callMain(530) took the party to F50 with the story where it was, s103): that step is done
+		_say("walkthrough %s on %s crossed on the way: on %s" % [_route[_step], _walk_map, f.map.id])
+		_hist.append([_var4(), _walk_map, _step])
+		_step += 1
+		_walk_map = f.map.id
+		_crossed = ["", -1]
 	# shopping: a shop next to the walkthrough's map with money earned since the last visit, or the
 	# nearest shops after an event battle lost
 	if _gear_list:
@@ -868,6 +918,12 @@ func _field_turn(f: Node) -> void:
 	# rounds low (or hurt with no pills): to the shops within 8 doors, once a part of a map; a party
 	# that cannot fight any more (no shot left, or hurt with no pills) goes however far they are
 	var unfit := _pills_out(f) or _no_shot(f)
+	if not _errand.is_empty() and _pills_out(f) and not _errand.has("pills") and not _no_shot(f):
+		# a trip set out with pills, and they ran out on the way (F60 at 530: a shopping trip
+		# across it back to C10, one of the party at 0 HP, lost): the nearest pharmacy instead
+		_say("hurt, no pills on a trip: the nearest pharmacy instead")
+		_errand = {}
+		_unfit_checked = ""
 	var pills_low: bool = _pills_low(f) and f.state.money() != _pills_trip_money   # (once, if nothing was bought)
 	if _errand.is_empty() and (_ammo_low(f) or unfit or pills_low) and f.state.money() >= 300 \
 			and (_ammo_checked != _probed_key(f) or (unfit and _unfit_checked != _probed_key(f))):
@@ -876,7 +932,7 @@ func _field_turn(f: Node) -> void:
 		if unfit:
 			_unfit_checked = _probed_key(f)
 		var pool_a: Array = SHOPS
-		if pills_low and not _ammo_low(f) and not unfit:
+		if (pills_low or _pills_out(f)) and not _ammo_low(f) and not _no_shot(f):
 			pool_a = SHOPS.filter(func(m: String) -> bool: return _sells_pills(m))   # (A02 sells none)
 		var near_a := _hops(f.map.id, pool_a, _arrived_on)
 		if not near_a.is_empty() and (int(near_a[2]) <= 8 or unfit):
@@ -884,6 +940,8 @@ func _field_turn(f: Node) -> void:
 				("hurt, no pills" if _pills_out(f) else "pills low"),
 				near_a[0], int(near_a[2])])
 			_errand = _new_errand(f, int(near_a[2]) + 2)
+			if not _errand.is_empty() and (_pills_out(f) or pills_low):
+				_errand["pills"] = true
 			if pills_low:
 				_pills_trip_money = f.state.money()
 	if _errand.is_empty() and f.map.id == _walk_map and f.state.money() >= _shopped_money + 1000 \
@@ -985,6 +1043,9 @@ func _field_turn(f: Node) -> void:
 			return
 		if back < 0:
 			_say("FAIL on %s, the walkthrough is on %s: no known door back" % [f.map.id, _walk_map])
+			_say("  arrived on %d, region %s, edges %s, F60 edges %s, links %s" % [_arrived_on,
+				str(_region_of(f.map.id, _arrived_on)), str(_edges(f.map.id, _arrived_on)), str(_edges("F60", 0)),
+				str(_links.keys().filter(func(k: String) -> bool: return k.begins_with("F60") or k.begins_with("C00")))])
 			_done = true
 			return
 		await _reach(f, {"kind": "trigger", "i": back, "why": "back to " + _walk_map})
@@ -1035,6 +1096,15 @@ func _field_turn(f: Node) -> void:
 				and _arrived_on >= 0 and _arrived_on < f.map.triggers.size() and _dest(f.map.triggers[_arrived_on]) != "":
 			_grind["trips"] = int(_grind["trips"]) + 1
 			_backs = 0   # the trips back in are the training's, not a walk taken off the map
+			if int(_grind["trips"]) % 2 == 1:
+				# across the map and back for random battles (out by a door and in again met none
+				# once the map's people were fought: E50 at 660, s108)
+				var far := _far_cell(f)
+				if far.x >= 0:
+					await _reach(f, {"kind": "cell", "i": -1, "x": far.x, "y": far.y, "why": "training (lv %d of %d): across" % [lv,
+						int(_grind["base"]) + int(_grind["gain"])]})
+					if not _last_what.begins_with("NO PATH"):
+						return
 			await _reach(f, {"kind": "trigger", "i": _arrived_on, "why": "training (lv %d of %d): out" % [lv,
 				int(_grind["base"]) + int(_grind["gain"])]})
 			if not _last_what.begins_with("NO PATH"):
@@ -1065,9 +1135,24 @@ func _field_turn(f: Node) -> void:
 			var map_t: String = f.map.id
 			var v4_t: int = _var4()
 			var to_t: String = _dest(f.map.triggers[n])
-			await _reach(f, {"kind": "trigger", "i": n, "why": "walkthrough " + st})
-			if to_t != "" and to_t != map_t and _field() == f and f.map != null and f.map.id == map_t \
-					and _var4() == v4_t and _step == _cur_step + 1 and not _last_what.begins_with("NO PATH"):
+			var gw := {"kind": "trigger", "i": n, "why": "walkthrough " + st}
+			_probe(f)
+			var reg_w := _region_of(map_t, _arrived_on)
+			# (a path planned now first: the parts were worked out before a scripted spot opened a
+			# wall, F50's t6 -> t1 in s105)
+			if to_t != "" and not reg_w.is_empty() and not reg_w.has(n) \
+					and not _on_trigger(f.map.triggers[n], f.field.act[0].x, f.field.act[0].y) \
+					and _plan_pass(f, gw, false) < 0:
+				# a door known not to be in this part: round by the map graph or its spots, not a walk
+				# over the other triggers (F20 at 530: from the lower part the walk to t16 crossed
+				# t9, t5 and t0 into F10, then back up by t6)
+				gw["skip"] = true
+			await _reach(f, gw)
+			# (or any door step given up before its trigger fired: E50's t1 after a battle on the way, the
+			# party stuck on the stairs, was taken for done, s107)
+			if _field() == f and f.map != null and f.map.id == map_t and _var4() == v4_t \
+					and _step == _cur_step + 1 and not _last_what.begins_with("NO PATH") \
+					and ((to_t != "" and to_t != map_t) or f.field.last_trigger != n):
 				# a door to another map that only ran a scene (A3B's t1 after 510: a talk first):
 				# the step again, not the next one on the wrong map
 				_door_retry += 1
@@ -1124,6 +1209,32 @@ func _plan_shopping(shop: Dictionary) -> void:
 				for code: int in row["codes"]:
 					if code & 0xff and (not sold.has(code) or m == f.map.id):
 						sold[code] = [m, k]
+	# ten HP pills kept for before the gear (s69: a laser cannon took 6050 of 6875 HD at C11, then
+	# the pharmacy had nothing to sell to a party with one pill left)
+	var pill_keep := 0
+	var pill_kept := 0
+	var pill_tens := 0
+	# a pill that heals less than a round's hits only loses ground (F60 at 530: 100 a round, 救丹
+	# 50; a battle lost with 36 held): 銀丹 then, ten of them up to half the money
+	# (when ten 銀丹 fit: else 救丹 as before, not nothing: s98 crossed F60 with none, 661 HD)
+	var weak := _hit_max > 50 and sold.has(2) and 10 * SYS.item_price(2) <= money / 2
+	var held_p: int = (0 if weak else st.item_count(1)) + st.item_count(2) + st.item_count(3) + st.item_count(4)
+	for code in [3, 2, 1]:
+		if weak and code == 1:
+			continue
+		if sold.has(code) and held_p < 30:
+			# the best pill whose ten fit a third of the money (not the best sold, then none: s68
+			# went into F60 with one pill and lost); 救丹's tens up to 30 held (50 HP each: ten
+			# did not last F60 at level 16, s74)
+			var ten := 10 * SYS.item_price(code)
+			# (ten 救丹 whatever the money when fewer than ten pills are held: s99 left the pharmacy
+			# with none and 651 HD, ten being more than a third of it)
+			if ten <= money / (2 if weak and code == 2 else 3) or (code == 1 and held_p < 10 and ten <= money):
+				pill_kept = code
+				pill_tens = 1 if code != 1 else clampi(mini((30 - held_p + 9) / 10, (money / 3) / ten), 1, 3)
+				pill_keep = ten * pill_tens
+				break
+	money -= pill_keep
 	var party: Array = st.party_ids()
 	var buys := []   # {code, slot, row, char} or {code, qi}
 	var reserved := 0   # set aside for a new gun's first rounds and the gunners' shots
@@ -1217,15 +1328,6 @@ func _plan_shopping(shop: Dictionary) -> void:
 	# ammunition for the guns the members will hold (ten HP pills kept for first: a party out of
 	# pills goes on hurt; C5B, after the money went on a gun and its rounds)
 	money += reserved
-	var pill_keep := 0
-	var pill_kept := 0
-	for code in [3, 2, 1]:
-		if sold.has(code) and st.item_count(1) + st.item_count(2) + st.item_count(3) + st.item_count(4) < 5:
-			pill_keep = 10 * SYS.item_price(code) if 10 * SYS.item_price(code) <= money / 3 else 0
-			if pill_keep:
-				pill_kept = code
-			break
-	money -= pill_keep
 	var guns := {}
 	for slot in party.size():
 		var c: int = party[slot]
@@ -1254,7 +1356,7 @@ func _plan_shopping(shop: Dictionary) -> void:
 					buys.append({"code": alt, "qi": 1})
 					have += 10
 					n += 1
-	if pill_kept:
+	for t in pill_tens:
 		buys.append({"code": pill_kept, "qi": 1})
 	for code in [4, 3, 2, 1, 6, 5]:   # pills: HP +9999 / 300 / 100 / 50, MP +200 / 50
 		if sold.has(code) and st.item_count(code) < 10 and SYS.item_price(code) * 10 <= money / 2:
@@ -1318,6 +1420,51 @@ func _progress(f: Node) -> int:
 	return n
 
 
+## Pills from the ITEM command for a member below half HP (below 90 % before a step that lost a
+## battle: the party goes into it whole); true when the menu was opened.
+func _heal_now(f: Node) -> bool:
+	var before_lost := _grind.is_empty() and _lost.keys().any(func(k: int) -> bool: return k >= _step and k - _step <= 4)
+	var code := _heal_code(f, 0.9 if before_lost else 0.5)
+	var pills := 0
+	for pc in [1, 2, 3, 4]:
+		pills += f.state.item_count(pc)
+	if pills < _heal_pills:
+		_heal_tries = 0   # the last one was taken: only a heal that did nothing counts as a try
+	_heal_pills = pills
+	if code and _heal_tries < 3:
+		_heal_tries += 1
+		_heal = {"code": code, "below": 0.9 if before_lost else 0.8}
+		_intent = 1   # ITEM
+		await _press("btn_return")
+		await _settle(f)
+		_heal = {}
+		return true
+	if not code:
+		_heal_tries = 0
+	return false
+
+
+## A member to heal on the field: below the share given, or with no more HP than one battle here
+## took (F60 at 530: 90 a round on member 1, a battle begun at 56 HP lost with 40 pills held).
+func _short(f: Node, c: int, below: float) -> bool:
+	if c < 0 or c > 7:
+		return false
+	var o := GameState.OFF_CHARS + 40 * c
+	var hp: int = f.state.le16(o + 14)
+	var loss: int = int(_fight_loss.get(f.map.id, 0)) if f.map else 0
+	var missing: int = f.state.le16(o + 12) - hp
+	# (never at full HP: twice F60's loss is above anyone's maximum, and the ITEM menu picked a
+	# whole member again and again, s91–s93)
+	return missing > 0 and (_member_hp(f, c) < below \
+		or (loss > 0 and hp > 0 and (missing >= 50 or (hp <= 2 * loss and missing >= 20))))
+
+
+var _fight_loss := {}   # map -> the most HP a member lost in one battle there
+var _hp_start := {}
+var _turn_hp := {}    # battle member -> HP at its last turn
+var _hit_max := 0     # the most HP a member lost in one round of a battle
+
+
 func _member_hp(f: Node, c: int) -> float:
 	if c < 0 or c > 7:
 		return 1.0
@@ -1331,7 +1478,7 @@ func _heal_code(f: Node, below := 0.5) -> int:
 	var worst := -1
 	var lack := 0
 	for c: int in f.state.party_ids():
-		if _member_hp(f, c) < below:
+		if _short(f, c, below):
 			var o := GameState.OFF_CHARS + 40 * c
 			var l: int = f.state.le16(o + 12) - f.state.le16(o + 14)
 			if l > lack:
@@ -1417,6 +1564,12 @@ func _next_goal(f: Node) -> Dictionary:
 	# enemy) and seeks no enemy: the shops first (C5B: a chest's battle again and again, fled each
 	# time, until the last member fell)
 	var unfit := _pills_out(f) or _no_shot(f)
+	if not _errand.is_empty() and _pills_out(f) and not _errand.has("pills") and not _no_shot(f):
+		# a trip set out with pills, and they ran out on the way (F60 at 530: a shopping trip
+		# across it back to C10, one of the party at 0 HP, lost): the nearest pharmacy instead
+		_say("hurt, no pills on a trip: the nearest pharmacy instead")
+		_errand = {}
+		_unfit_checked = ""
 	for i in range(3, f.events.n_actors):
 		var a = f.field.act[i]
 		if not (a.flags & 0x80) or not (int(f.events.sprites[i]["visible"]) & 0x80):
@@ -1465,17 +1618,24 @@ func _reach(f: Node, g: Dictionary) -> void:
 	var fired := false
 	var no_path := false
 	var unstick := 0
+	var backoff := 0
 	var rearms := 0
 	var visits := {}
 	var trail := []
 	var seen := Vector2i(f.field.act[0].x, f.field.act[0].y)
 	var jumped := false   # moved across the map at once: an inner door, a script's warp
 	var busy_n := 0
+	var talks_step: int = f.events.talks
 	var busy_at := Vector2i(-1, -1)
 	_path = []
-	while frames < GIVE_UP:
+	if g.get("skip", false):
+		no_path = true   # (not walked: a door known not to be in this part)
+	while frames < GIVE_UP and not no_path:
 		if not is_instance_valid(f) or _field() != f or f.map == null or f.map.id != map0:
 			break
+		if f.field.last_trigger >= 0 and map0 == _walk_map:
+			# (on the walkthrough's map only: F50's arrival door, t0, replaced FK3's t1 in s104)
+			_crossed = [map0, f.field.last_trigger]
 		if not _free(f):
 			_hold(-1)
 			# something answered the walk: a script, a talk, a battle. On the way to a door, a talk
@@ -1495,20 +1655,24 @@ func _reach(f: Node, g: Dictionary) -> void:
 				_say("  STUCK busy at %s: busy %s waiting %s battle %s ended %s point %s events %s" % [str(bpos),
 					str(f._busy), str(f._waiting), str(f._battle != null), str(f.ended), str(BotView.point.keys()),
 					str(f.events.busy)])
-				# the person talked to at every step stands for good: a wall for this chapter's plans
-				var wk := "%s/%d" % [f.map.id, _var4()]
-				var wall: Dictionary = _walls.get_or_add(wk, {})
-				for j in range(3, f.events.n_actors):
-					var a = f.field.act[j]
-					if (a.flags & 0x80) and a.visible == 0x80 and absi(a.x - bpos.x) <= 3 and absi(a.y - bpos.y) <= 3:
-						for bx in range(a.x - 1, a.x + maxi(1, a.w)):
-							for by in range(a.y - maxi(1, a.h) + 1, a.y + 1):
-								wall[Vector2i(bx, by)] = true
-						_say("  actor %d at (%d, %d) is a wall on %s now" % [j, a.x, a.y, wk])
 				no_path = true
 				break
 			var battles_b: int = _counts["battles"]
 			await _settle(f)
+			# (the talk is counted as it starts, before the field shows busy: against the last step's)
+			if is_instance_valid(f) and _field() == f and f.map != null and f.map.id == map0 \
+					and f.events.talks != talks_step and str(g["why"]) != "talk":
+				# a talk on the way somewhere else: whoever was walked into (the nearest person) is a
+				# wall for this chapter's plans (C20 after 520: two people in the corridor, each
+				# talked to at every try)
+				_wall_nearest(f)
+				_path = []
+			if _counts["battles"] != battles_b and is_instance_valid(f) and _field() == f and f.map != null \
+					and f.map.id == map0 and not f._busy and _heal_code(f, 0.5):
+				# a random battle on the way left someone hurt: the walk ends ("fought"), and the field
+				# turn's pills come before the next one (F60 at 530, battles one after another on a
+				# long walk; the ITEM menu from inside the walk hung, s92)
+				break
 			if g["kind"] == "actor" and _counts["battles"] != battles_b and is_instance_valid(f) and _field() == f \
 					and f.map != null and f.map.id == map0 and rearms < 20:
 				# a random battle on the way (F60's floor): the walk to the person or chest goes on,
@@ -1533,9 +1697,21 @@ func _reach(f: Node, g: Dictionary) -> void:
 			_path = []
 			still = 0
 			continue
+		if f.events.talks != talks_step and str(g["why"]) != "talk":
+			# a talk with no script (C20's actor 27 at 530: nothing to say, the field never busy)
+			_wall_nearest(f)
+			_path = []
+		talks_step = f.events.talks
 		var lead = f.field.act[0]
 		if absi(lead.x - seen.x) + absi(lead.y - seen.y) > 4:
 			jumped = true
+			if g["kind"] == "trigger" and _dest(f.map.triggers[i]) == "" and f.field.last_trigger == i:
+				# a scripted spot's warp within the map: it fired (walking on to it from where the
+				# warp put the party crossed F20's t6, the warp back, s97). Another trigger's jump (an
+				# inner door on the way, F20's t5 on the way to t14: s102) is not the spot's
+				fired = true
+				seen = Vector2i(lead.x, lead.y)
+				break
 		seen = Vector2i(lead.x, lead.y)
 		if g["kind"] == "trigger":
 			if f.field.last_trigger != i:
@@ -1554,6 +1730,9 @@ func _reach(f: Node, g: Dictionary) -> void:
 			d = _plan(f, g)
 		else:
 			d = _path[k][1]
+		if d == -4:
+			fired = true   # on the cell walked to
+			break
 		if d == -2:
 			d = _step_off(f, f.map.triggers[i])
 		if d == -3:
@@ -1595,6 +1774,33 @@ func _reach(f: Node, g: Dictionary) -> void:
 						break
 				_hold(-1)
 				_path = []
+				continue
+		if d >= 0 and still > 0 and still % 60 == 0 and backoff < 6:
+			# pushing into the same cell for a second (a follower pushed up E50's stairs onto the
+			# cell ahead, on the other layer, s107): a step back or aside lets the party re-form
+			backoff += 1
+			var a2: int = 4 << (8 * (lead.layer & 1))
+			var bd := -1
+			for dd: int in [(d + 2) % 4, (d + 1) % 4, (d + 3) % 4]:
+				var nx: int = lead.x + DIRS[dd].x
+				var ny: int = lead.y + DIRS[dd].y
+				if not (f.field.attr_at(nx, ny) & a2 or f.field.attr_at(nx + 1, ny) & a2) \
+						and not _any_trigger(f.map, nx, ny, {}):
+					bd = dd
+					break
+			if bd >= 0:
+				var p1 := Vector2i(lead.x, lead.y)
+				for _n in 2:
+					_hold(bd)
+					for _t in 30:
+						await _frames(1)
+						if Vector2i(lead.x, lead.y) != p1 or not _free(f):
+							break
+					p1 = Vector2i(lead.x, lead.y)
+				_hold(-1)
+				await _frames(20)
+				_path = []
+				still = 0
 				continue
 		if d < 0:
 			no_path = true
@@ -1708,6 +1914,7 @@ func _reach(f: Node, g: Dictionary) -> void:
 		# (not across a battle lost: the save restored is not where the door leads; C5B's t1, event
 		# battle 3's door, was taken for a way to C10 and the next shopping trip walked into it)
 		_links["%s/%d" % [map0, i]] = f.map.id
+		_links_now["%s/%d" % [map0, i]] = [f.map.id, _var4()]
 		_last_door = [map0, i]
 	elif is_instance_valid(f) and _field() == f and f.map != null and f.map.id == map0:
 		var ld = f.field.act[0]
@@ -1724,7 +1931,8 @@ func _reach(f: Node, g: Dictionary) -> void:
 			if _arrived_on < 0:
 				_probed = ""
 				_probe(f)   # set down off the doors (C20: on the other elevator's spot): the part by its doors
-			if g["kind"] == "trigger" and _dest(f.map.triggers[i]) == "" and _arrived_on >= 0 and came_on >= 0:
+			if g["kind"] == "trigger" and _dest(f.map.triggers[i]) == "" and _arrived_on >= 0 and came_on >= 0 \
+					and f.field.last_trigger == i:
 				# a scripted spot's warp (C20's elevators): a way between the map's parts for the
 				# planner, from the part the party used it from
 				_warps["%s/%d/%d" % [map0, came_on, i]] = _arrived_on
@@ -1776,6 +1984,28 @@ func _reach(f: Node, g: Dictionary) -> void:
 			_say("walkthrough's t%d not in this part of %s: round by t%d (%d doors)" % [i, map0, int(h[1]), int(h[2])])
 			await _reach(f, {"kind": "trigger", "i": int(h[1]), "why": "round (to %s t%d)" % [map0, i]})
 			return
+		var sp := _free_spot(f, true)
+		if sp < 0:
+			# none left in this part: a warp learnt here to another part, for its spots (F20 at 530:
+			# t7 down to the lower part, where t14 warps to the north-west, t16's part)
+			var used: Dictionary = _walk_spots.get_or_add(_var4(), {})
+			var reg := _region_of(map0, _arrived_on)
+			for wk: String in _warps:
+				var w := wk.split("/")
+				# (three times each: a walk can carry the party back over the warp's pair, s100)
+				if w[0] == map0 and int(used.get("warp " + wk, 0)) < 3 \
+						and (int(w[1]) == _arrived_on or reg.has(int(w[1]))):
+					used["warp " + wk] = int(used.get("warp " + wk, 0)) + 1
+					sp = int(w[2])
+					break
+		if sp >= 0:
+			# no known way: this part's scripted spots, as a player tries an elevator (F20 at 530:
+			# from t3's corner to t16 by the warp pair t6 / t7)
+			_aim_tries += 1
+			_step = _cur_step
+			_say("walkthrough's t%d: no known way in %s, its spot t%d first" % [i, map0, sp])
+			await _reach(f, {"kind": "trigger", "i": sp, "why": "round (spot)"})
+			return
 	if str(g["why"]).begins_with("walkthrough") and (what == "GAVE UP" or no_path):
 		_say("FAIL the walkthrough's %s could not be done" % g["why"])
 		_done = true
@@ -1804,11 +2034,22 @@ func _settle(f: Node) -> void:
 					g.field.last_trigger, g.field.pending])
 			_counts["battles"] += 1
 			_battle_start = g.get_meta("defeats", 0)
+			_hp_start = {}
+			_turn_hp = {}
+			for c: int in g.state.party_ids():
+				if c >= 0 and c < 8:
+					_hp_start[c] = g.state.le16(GameState.OFF_CHARS + 40 * c + 14)
 		if g._battle == null and _in_battle:
 			_in_battle = false
 			_say("battle over on %s: HP %s lv %s money %d" % [g.map.id if g.map else "-", str(_hp(g)), str(_levels(g)),
 				g.state.money()])
 			_fleeing = false
+			if g.map and int(g.get_meta("defeats", 0)) <= _battle_start:
+				# the most HP a member lost in one battle here: the field heal keeps more than that
+				for c: int in _hp_start:
+					var lost_hp: int = int(_hp_start[c]) - g.state.le16(GameState.OFF_CHARS + 40 * c + 14)
+					if lost_hp > int(_fight_loss.get(g.map.id, 0)):
+						_fight_loss[g.map.id] = lost_hp
 			if int(g.get_meta("defeats", 0)) > _battle_start:
 				# lost: the game restored its checkpoint (the story may stay where it is)
 				_restored = true
@@ -1844,6 +2085,13 @@ func _plan(f: Node, g: Dictionary) -> int:
 	var d := _plan_pass(f, g, true)
 	if d == -1:
 		d = _plan_pass(f, g, false)
+	if d == -1 and not _walls.get("%s/%d" % [f.map.id, _var4()], {}).is_empty():
+		# the walls shut every way: through them (a talk on the way, as before)
+		_no_walls = true
+		d = _plan_pass(f, g, true)
+		if d == -1:
+			d = _plan_pass(f, g, false)
+		_no_walls = false
 	if d == -1 and g["kind"] == "trigger" and _dest(f.map.triggers[int(g["i"])]) != "":
 		# a closed automatic door (B51 -> B2B): its opener, a scripted spot beside it, first
 		var op := _opener(f, int(g["i"]))
@@ -1851,7 +2099,15 @@ func _plan(f: Node, g: Dictionary) -> int:
 			var lead = f.field.act[0]
 			if _on_trigger(f.map.triggers[op], lead.x, lead.y):
 				return -3 if _opened.get("%s/%d" % [f.map.id, op], 0) < 3 else -1
-			d = _plan_pass(f, {"kind": "trigger", "i": op, "why": g["why"]}, false)
+			var og := {"kind": "trigger", "i": op, "why": g["why"]}
+			d = _plan_pass(f, og, false)
+			if d == -1:
+				# (through the walls too: C00 at 530, two people walled beside t3, the opener)
+				_no_walls = true
+				d = _plan_pass(f, og, true)
+				if d == -1:
+					d = _plan_pass(f, og, false)
+				_no_walls = false
 	if d == -1 and g["kind"] == "trigger":
 		# another part of the map: through one of its inner doors (a door to the same map, B20 t4 / t5)
 		# not crossed yet this visit (the one stood on, and its pair, count as crossed)
@@ -1879,7 +2135,7 @@ func _plan(f: Node, g: Dictionary) -> int:
 			inner.append_array(scripted)   # (they may refuse: an ID the party has not got)
 			# the known parts of the map first: the inner door on the way to the part that has
 			# the goal (C51: t7 is in a closed room, t5 -> t6 leads there, t1 -> t2 does not)
-			var via := _inner_route(f, int(g["i"]))
+			var via := _inner_route(f, int(g["i"])) if g["kind"] == "trigger" else -1
 			if via >= 0:
 				inner.erase(via)
 				inner.push_front(via)
@@ -1954,6 +2210,9 @@ func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
 	var tr: Dictionary = {}
 	if g["kind"] == "actor":
 		tgt = fl.act[int(g["i"])]
+	elif g["kind"] == "cell":
+		if Vector2i(lead.x, lead.y) == Vector2i(int(g["x"]), int(g["y"])):
+			return -4
 	else:
 		tr = map.triggers[int(g["i"])]
 		if _on_trigger(tr, lead.x, lead.y):
@@ -1994,7 +2253,20 @@ func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
 		_say("  map:\n%s" % "\n".join(lines))
 	# the passes: round the people and off other triggers; then (the walkthrough's walks) over
 	# other triggers; then through the people (a talk on the way)
-	var wall: Dictionary = _walls.get("%s/%d" % [map.id, _var4()], {})
+	# (not on the way to a person: it may be one of them; nor when they shut every way)
+	var wall := {}
+	var acts_w: Array = f.events.entries.get("actors", [])
+	if g["kind"] != "actor" and not str(g["why"]).ends_with("probe"):
+		for j: int in _walls.get("%s/%d" % [map.id, _var4()], {}):
+			# (when the walls shut every way, only the people with nothing to say stay walls: one
+			# with a talk may open it, C20's actor 17 at 530 walks off the door, "Follow me")
+			var mute: bool = j - 3 >= acts_w.size() or int(acts_w[j - 3]["talk"]) == 0
+			if j < f.events.n_actors and (not _no_walls or mute):
+				var wa = fl.act[j]
+				if (wa.flags & 0x80) and wa.visible == 0x80 and (wa.layer & 1) == (lead.layer & 1):
+					for bx in range(wa.x - 1, wa.x + maxi(1, wa.w)):
+						for by in range(wa.y - maxi(1, wa.h) + 1, wa.y + 1):
+							wall[Vector2i(bx, by)] = true
 	var people := blocked
 	# first pass: a cell clear of the doors not walked to (the game's corner slide, f_7a0xx, can
 	# carry a held step onto one, and a door crossed along its strip lands inside a wall on the
@@ -2025,7 +2297,9 @@ func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
 				var nx: int = c.x + DIRS[d].x
 				var ny: int = c.y + DIRS[d].y
 				var hit := false
-				if tgt != null:
+				if g["kind"] == "cell":
+					hit = nx == int(g["x"]) and ny == int(g["y"])
+				elif tgt != null:
 					var tw: int = maxi(1, tgt.w)
 					var th: int = maxi(1, tgt.h)
 					hit = c.z == (tgt.layer & 1) and nx + 1 >= tgt.x and nx <= tgt.x + tw - 1 \
@@ -2162,6 +2436,39 @@ func _hops(from: String, targets: Array, arr := -1, want := -1, want_map := "", 
 var _regions := {}
 
 
+## The walkable cell farthest from the leader on its part of the map, off every trigger (a
+## training walk's turning point), or (-1, -1).
+func _far_cell(f: Node) -> Vector2i:
+	var fl = f.field
+	var map = f.map
+	var lead = fl.act[0]
+	var start := Vector3i(lead.x, lead.y, lead.layer & 1)
+	var prev := {start: true}
+	var q: Array[Vector3i] = [start]
+	var head := 0
+	while head < q.size() and q.size() < 40000:
+		var c: Vector3i = q[head]
+		head += 1
+		for d in 4:
+			var nx: int = c.x + DIRS[d].x
+			var ny: int = c.y + DIRS[d].y
+			if nx < 0 or ny < 0 or nx + 1 >= 2 * map.width or ny >= 2 * map.height:
+				continue
+			if fl.attr_at(nx, ny) & (4 << (8 * c.z)) or fl.attr_at(nx + 1, ny) & (4 << (8 * c.z)):
+				continue
+			if _any_trigger(map, nx, ny, {}) or _any_trigger(map, nx + 1, ny, {}):
+				continue
+			var node := Vector3i(nx, ny, StoryRoute._layer_at(fl, nx, ny, c.z))
+			if prev.has(node):
+				continue
+			prev[node] = true
+			q.append(node)
+	if q.size() < 30:
+		return Vector2i(-1, -1)
+	var last: Vector3i = q[q.size() - 1]
+	return Vector2i(last.x, last.y)
+
+
 func _region_of(m: String, arr: int) -> Dictionary:
 	for r: Dictionary in _regions.get(m, []):
 		if r.has(arr):
@@ -2177,6 +2484,11 @@ func _edges(m: String, arr := -1) -> Array:
 	var r := _region_of(m, arr)
 	for e in _door_graph().get(m, []):
 		direct[e[0]] = true
+		var now: Array = _links_now.get("%s/%d" % [m, e[0]], [])
+		if not now.is_empty() and int(now[1]) == _var4() and str(now[0]) != str(e[1]):
+			if (r.is_empty() or r.has(e[0])) and not _dead.has("%s/%d/%d" % [m, e[0], _var4()]):
+				l.append([e[0], now[0], -1])
+			continue
 		if int(e[2]) == -2:
 			if _dead.has("%s/%d/%d" % [m, e[0], _var4()]) or not (r.is_empty() or r.has(e[0])):
 				continue
@@ -2196,6 +2508,9 @@ func _edges(m: String, arr := -1) -> Array:
 		if w[0] == m and (r.is_empty() or r.has(int(w[1])) or int(w[1]) == arr):
 			l.append([int(w[2]), m, int(_warps[k])])
 	return l
+var _walk_spots := {}
+var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
+var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
 var _still := {}   # "map/trigger/var4" -> times a door fired without moving the party
 var _warps := {}   # "map/arrival/spot" -> the trigger a scripted spot's warp put the party on
 
@@ -2203,11 +2518,17 @@ var _warps := {}   # "map/arrival/spot" -> the trigger a scripted spot's warp pu
 ## A shopping trip with no known way on: this part of the map's scripted spots, each once a trip,
 ## as a player tries an elevator (a warp is learnt as a way for the planner); -1 when none is left.
 func _free_spot(f: Node, take := false) -> int:
-	var tried: Dictionary = _errand.get_or_add("warp_tried", {})
+	# (the walkthrough's own when no errand: an errand made here would send the party shopping)
+	var tried: Dictionary = _errand.get_or_add("warp_tried", {}) if not _errand.is_empty() \
+		else _walk_spots.get_or_add(_var4(), {})
 	for j in f.map.triggers.size():
 		var t: Dictionary = f.map.triggers[j]
 		var key := "%s/%d" % [f.map.id, j]
 		if _dest(t) != "" or not (int(t["flags"]) & 0x80) or tried.has(key) or _dead.has("%s/%d/%d" % [f.map.id, j, _var4()]):
+			continue
+		# a warp already learnt is a way the planner has, not one to try (F20's t6, the way back up
+		# t7's warp came from, before t14: s100)
+		if _warps.keys().any(func(wk: String) -> bool: return wk.begins_with(f.map.id + "/") and wk.ends_with("/%d" % j)):
 			continue
 		if _plan_pass(f, {"kind": "trigger", "i": j, "why": "probe"}, false) < 0:
 			tried[key] = true
@@ -2232,8 +2553,18 @@ func _probe(f: Node) -> void:
 		var t: Dictionary = f.map.triggers[k]
 		if _dest(t) == "" or (_noway.get(key, {}) as Dictionary).has(k):
 			continue
-		if _on_trigger(t, lead.x, lead.y) or _plan_pass(f, {"kind": "trigger", "i": k, "why": "probe"}, false) >= 0:
+		# (probes plan without the walls: people walked into split C00 in two, its door to F60
+		# "unreachable")
+		# (as the walks back to the walkthrough: over scripted spots, C00's t2 in the only passage
+		# north, a story spot at 560 only)
+		if _on_trigger(t, lead.x, lead.y) or _plan_pass(f, {"kind": "trigger", "i": k, "why": "back probe"}, false) >= 0:
 			r[k] = true
+		else:
+			# a closed automatic door: reachable by its opener (C00's t3 opens the way to t1 at 530)
+			var op := _opener(f, k)
+			if op >= 0 and (_on_trigger(f.map.triggers[op], lead.x, lead.y) \
+					or _plan_pass(f, {"kind": "trigger", "i": op, "why": "back probe"}, false) >= 0):
+				r[k] = true
 	# one part of the map: the parts known before that share a door with it are the same
 	var parts: Array = _regions.get(f.map.id, [])
 	for old: Dictionary in parts.duplicate():
@@ -2300,10 +2631,35 @@ func _party_can_fight(f: Node, b: Dictionary) -> bool:
 	return false
 
 
+## The person nearest the leader (within 3 tiles) is a wall for this map's plans until the story
+## moves on.
+func _wall_nearest(f: Node) -> void:
+	var ld = f.field.act[0]
+	var best := -1
+	var best_d := 7
+	for j in range(3, f.events.n_actors):
+		var a = f.field.act[j]
+		if not (a.flags & 0x80) or a.visible != 0x80 or a.type == 3:
+			continue
+		var d: int = absi(a.x - ld.x) + absi(a.y - ld.y)
+		if d < best_d:
+			best_d = d
+			best = j
+	if best < 0:
+		return
+	var a = f.field.act[best]
+	var wk := "%s/%d" % [f.map.id, _var4()]
+	var wall: Dictionary = _walls.get_or_add(wk, {})
+	if wall.has(best):
+		return
+	wall[best] = true   # the person, wherever they stand (C00's actor 11 walks about a doorway)
+	_say("  actor %d at (%d, %d) is a wall on %s now" % [best, a.x, a.y, wk])
+
+
 ## Shop m sells HP pills, or its lists have not been seen yet.
 func _sells_pills(m: String) -> bool:
 	if not _shop_seen.has(m):
-		return true
+		return PHARMACIES.has(m)
 	for cat: Dictionary in _shop_seen[m].get("categories", []):
 		if cat.get("sell", false):
 			continue
@@ -2314,9 +2670,9 @@ func _sells_pills(m: String) -> bool:
 	return false
 
 
-## Fewer than 3 HP pills held (C5B's battles take two members down between two doors).
+## Fewer than 10 HP pills held (C5B's battles take two members down between two doors).
 func _pills_low(f: Node) -> bool:
-	return f.state.item_count(1) + f.state.item_count(2) + f.state.item_count(3) + f.state.item_count(4) < 3
+	return f.state.item_count(1) + f.state.item_count(2) + f.state.item_count(3) + f.state.item_count(4) < 10
 
 
 ## A member below half its HP (or down) and no HP pill left to raise it.

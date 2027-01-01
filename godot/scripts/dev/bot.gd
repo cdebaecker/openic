@@ -778,6 +778,11 @@ func _field_turn(f: Node) -> void:
 			for k in _talked.keys():
 				if str(k).begins_with(f.map.id + "/"):
 					_talked.erase(k)
+		if _visit_map == "-" and _from != "":
+			# the block the run started from is the game's save until the bot saves: a loss goes
+			# back to it, and to its step (s141 lost on I52 after I5B's terminal and went on from
+			# step 190, the save on I10 being from before the door lock was released)
+			_block_at = [_step, f.map.id, _var4()]
 		_visit_map = f.map.id
 		_arrived_on = f.field.last_trigger
 		if _arrived_on < 0 and _last_door.size() == 2:
@@ -798,6 +803,9 @@ func _field_turn(f: Node) -> void:
 		var at := -1
 		if not _saved.is_empty() and str(_saved["map"]) == f.map.id and int(_saved.get("var4", v4)) == v4:
 			at = int(_saved["step"])   # the bot's own save (a shop's terminal) was restored
+		elif _saved.is_empty() and not _block_at.is_empty() and str(_block_at[1]) == f.map.id \
+				and int(_block_at[2]) == v4:
+			at = int(_block_at[0])   # the block the run started from
 		for pass_m in (0 if at >= 0 else 2):
 			for h in range(_hist.size() - 1, -1, -1):
 				if int(_hist[h][0]) == v4 and (pass_m == 1 or str(_hist[h][1]) == f.map.id):
@@ -1719,6 +1727,7 @@ func _reach(f: Node, g: Dictionary) -> void:
 	var map0: String = f.map.id
 	var defeats0 := int(f.get_meta("defeats", 0))
 	var var40 := _var4()   # (a door's story script can set the next milestone on the way)
+	var arr0 := _arrived_on
 	_reaching = g
 	var talks0: int = f.events.talks
 	var battles0: int = _counts["battles"]
@@ -1741,6 +1750,8 @@ func _reach(f: Node, g: Dictionary) -> void:
 	var busy_n := 0
 	var talks_step: int = f.events.talks
 	var busy_at := Vector2i(-1, -1)
+	var switches := 0
+	var pressed := {}
 	_path = []
 	if g.get("skip", false):
 		no_path = true   # (not walked: a door known not to be in this part)
@@ -1916,6 +1927,31 @@ func _reach(f: Node, g: Dictionary) -> void:
 				_path = []
 				still = 0
 				continue
+		if d < 0 and g["kind"] == "trigger" and not g.get("switch", false) and switches < 4:
+			# no way: a switch set in a wall first, as a player presses it (I51's t7 opens the
+			# shutter at (157,89) for the time on the map: shut again on each arrival, the party
+			# walked from I5B to I52 through it and never back, s144)
+			var sw := -1
+			for j in f.map.triggers.size():
+				var o: Dictionary = f.map.triggers[j]
+				if j == i or pressed.has(j) or _dest(o) != "" or not (int(o["flags"]) & 0x80) \
+						or not (f.field.attr_at(int(o["x"]), int(o["y"])) & 4):
+					continue
+				if _plan_pass(f, {"kind": "trigger", "i": j, "why": "switch probe"}, false) >= 0:
+					sw = j
+					break
+			if sw >= 0:
+				switches += 1
+				pressed[sw] = true
+				_say("  no way to %s %d on %s: its switch t%d first" % [g["kind"], i, map0, sw])
+				await _reach(f, {"kind": "trigger", "i": sw, "why": "switch", "switch": true})
+				_reaching = g
+				if not is_instance_valid(f) or _field() != f or f.map == null or f.map.id != map0:
+					break
+				_path = []
+				still = 0
+				armed = f.field.last_trigger != i
+				continue
 		if d < 0:
 			no_path = true
 			break
@@ -1967,6 +2003,8 @@ func _reach(f: Node, g: Dictionary) -> void:
 	var what := ""
 	if f.map.id != map0:
 		what = "map %s -> %s" % [map0, f.map.id]
+		if g["kind"] == "trigger" and arr0 >= 0 and arr0 != i:
+			_join_parts(map0, arr0, i)
 		if g["kind"] != "trigger" or _links.get("%s/%d" % [map0, i], f.map.id) != f.map.id or true:
 			what += " (last steps %s)" % " ".join(trail)
 		if g["kind"] == "trigger":
@@ -2626,7 +2664,7 @@ func _explore_door(f: Node) -> Array:
 	# way to E20 at 660, a script's warp: not a door in the map data)
 	for k in f.map.triggers.size():
 		var sk0 := "%s/%d" % [f.map.id, k]
-		if _dest(f.map.triggers[k]) == "" and not _links.has(sk0) and not ahead.has(sk0) \
+		if _dest(f.map.triggers[k]) == "" and not _links.has(sk0) and not ahead.has(sk0) and not SHOPS.has(f.map.id) \
 				and not _explored.has("%s/%d" % [sk0, v4]) and not _dead.has("%s/%d" % [sk0, v4]) \
 				and _plan_pass(f, {"kind": "trigger", "i": k, "why": "looking for the shops"}, false) >= 0:
 			return [f.map.id, k, k]
@@ -2637,6 +2675,19 @@ func _explore_door(f: Node) -> Array:
 		if seen.has(sk):
 			continue
 		seen[sk] = true
+		if m != f.map.id and int(cur[2]) >= 0:
+			# another map's scripted spots not tried at this point of the story: there first, to try
+			# them on arrival (the way back from I10 at 830 is I20's spot t5; after a loss the search
+			# saw doors only and tried I10's counter, s141)
+			var mm = FieldMap.load_map(m)
+			if mm != null:
+				for k in mm.triggers.size():
+					var sk2 := "%s/%d" % [m, k]
+					if _dest(mm.triggers[k]) == "" and (int(mm.triggers[k]["flags"]) & 0x80) \
+							and not _links.has(sk2) and not ahead.has(sk2) \
+							and not _explored.has("%s/%d" % [sk2, v4]) and not _dead.has("%s/%d" % [sk2, v4]) \
+							and not SHOPS.has(m):
+						return [m, k, int(cur[2])]
 		for e in _edges(m, int(cur[1])):
 			var dk := "%s/%d" % [m, e[0]]
 			var first: int = int(cur[2]) if int(cur[2]) >= 0 else int(e[0])
@@ -2658,6 +2709,20 @@ func _explore_door(f: Node) -> Array:
 	if _trace:
 		_say("  door search saw %s" % str(seen.keys()))
 	return []
+
+
+## Door a walked to from the arrival b: one part of map m (I51's part from t2 was probed as
+## t2 and t9 only, with its doors opening on arrival; walked from t1 to t2, and back from t2 the
+## shops were out of reach: two members down and no pills, s143).
+func _join_parts(m: String, a: int, b: int) -> void:
+	var parts: Array = _regions.get(m, [])
+	var r := {a: true, b: true}
+	for old: Dictionary in parts.duplicate():
+		if old.has(a) or old.has(b):
+			r.merge(old)
+			parts.erase(old)
+	parts.append(r)
+	_regions[m] = parts
 
 
 func _region_of(m: String, arr: int) -> Dictionary:
@@ -2704,6 +2769,7 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _block_at := []   # [step, map, var4] of the block the run started from (the save till the bot's own)
 var _back_looks := 0   # doors tried to find the way back to the walkthrough's map (reset on it)
 var _still := {}   # "map/trigger/var4" -> times a door fired without moving the party
 var _warps := {}   # "map/arrival/spot" -> the trigger a scripted spot's warp put the party on

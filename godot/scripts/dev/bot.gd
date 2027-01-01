@@ -706,6 +706,35 @@ func _battle_cmd(p: Dictionary) -> void:
 	if int(_battle_choice["cmd"]) == 5 and int(_battle_choice["item"]) in [3, 4] and not int(b.get("event", 0)) \
 			and f.state.item_count(2) > 0:
 		_battle_choice["item"] = 2   # (金丹 and 神丹 kept for the event battles)
+	if int(_battle_choice["cmd"]) == 1:
+		# the weakest foe the attack can reach: all on one (foes that heal each other: J20 at 910,
+		# the party's blows split over two, each back to full between, s156)
+		var fl: Array = []
+		BMm._count_row(b, 3, 5, 7, fl)
+		var weakest := -1
+		var wh := 1 << 30
+		for e in fl:
+			var eh: int = BMm.br_get16(b, int(e), BMm.R.HP)
+			if eh > 0 and eh < wh:
+				wh = eh
+				weakest = int(e)
+		if weakest >= 0:
+			_battle_choice["target"] = weakest
+	# an ordinary battle the party makes no headway in: away, as a player would (J20 at 910: a
+	# foe that heals 100 a turn held the party 6700 turns at 300-500 HP, s155)
+	var foe_sum := 0
+	for e: int in BMm._list_alive(b, 3, 5):
+		foe_sum += BMm.br_get16(b, e, BMm.R.HP)
+	if foe_sum < _foe_best:
+		_foe_best = foe_sum
+		_foe_still = 0
+	else:
+		_foe_still += 1
+	if _foe_still > 60 and not int(b.get("event", 0)) and (p["codes"] as Array).has(3):
+		if _foe_still == 61:
+			_say("battle: no headway in 60 turns (foes at %d HP), the party flees" % foe_sum)
+			_counts["fled"] += 1
+		_battle_choice = {"cmd": 3, "spell": 0, "item": 0, "target": 0}
 	var hp_now: int = BMm.br_get16(b, int(p["idx"]), BMm.R.HP)
 	if _turn_hp.has(int(p["idx"])) and int(_turn_hp[int(p["idx"])]) - hp_now > _hit_max:
 		_hit_max = int(_turn_hp[int(p["idx"])]) - hp_now   # the most HP a member lost between two turns
@@ -1299,7 +1328,9 @@ func _field_turn(f: Node) -> void:
 			# party stuck on the stairs, was taken for done, s107)
 			if _field() == f and f.map != null and f.map.id == map_t and _var4() == v4_t \
 					and _step == _cur_step + 1 and not _last_what.begins_with("NO PATH") \
-					and ((to_t != "" and to_t != map_t) or f.field.last_trigger != n):
+					and ((to_t != "" and to_t != map_t) or (f.field.last_trigger != n and _last_what != "fired")):
+				# (a spot that fired and warped within the map is done: the last trigger is then the
+				# one it set the party on, J20's t24 to t21's room taken again and again, s153)
 				# a door to another map that only ran a scene (A3B's t1 after 510: a talk first):
 				# the step again, not the next one on the wrong map
 				# (a walk a random battle ended is not a try: E31's t7 at 660, five battles on the way
@@ -1813,6 +1844,8 @@ func _reach(f: Node, g: Dictionary) -> void:
 	var defeats0 := int(f.get_meta("defeats", 0))
 	var var40 := _var4()   # (a door's story script can set the next milestone on the way)
 	var arr0 := _arrived_on
+	if _trace:
+		_say("  reach %s %s %d (step %d, arrived on t%d)" % [g["why"], g["kind"], int(g["i"]), _step, _arrived_on])
 	_reaching = g
 	var talks0: int = f.events.talks
 	var battles0: int = _counts["battles"]
@@ -2301,6 +2334,8 @@ func _settle(f: Node) -> void:
 			_battle_start = g.get_meta("defeats", 0)
 			_hp_start = {}
 			_turn_hp = {}
+			_foe_best = 1 << 30
+			_foe_still = 0
 			for c: int in g.state.party_ids():
 				if c >= 0 and c < 8:
 					_hp_start[c] = g.state.le16(GameState.OFF_CHARS + 40 * c + 14)
@@ -2865,6 +2900,8 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _foe_best := 1 << 30   # the lowest the foes' HP went in this battle
+var _foe_still := 0   # party turns since it went lower
 var _battles_on := {}   # "map/var4" -> battles fought there at that point of the story
 var _fight_lost := {}   # "map/actor" -> the party's lowest level when it lost to that enemy
 var _block_at := []   # [step, map, var4] of the block the run started from (the save till the bot's own)

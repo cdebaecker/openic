@@ -1304,7 +1304,10 @@ func _plan_shopping(shop: Dictionary) -> void:
 	for code in [3, 2, 1]:
 		if weak and code == 1:
 			continue
-		if sold.has(code) and held_p < 30:
+		# (救丹 only, the hits over 50: up to 60 of them, ten for 300 HD out of 56 000 ran out on
+		# the way to I52, s147)
+		var p_max := 50 if code != 1 else (60 if _hit_max > 50 else 30)
+		if sold.has(code) and held_p < p_max:
 			# the best pill whose ten fit a third of the money (not the best sold, then none: s68
 			# went into F60 with one pill and lost); 救丹's tens up to 30 held (50 HP each: ten
 			# did not last F60 at level 16, s74)
@@ -1313,7 +1316,10 @@ func _plan_shopping(shop: Dictionary) -> void:
 			# with none and 651 HD, ten being more than a third of it)
 			if ten <= money / (2 if weak and code == 2 else 3) or (code == 1 and held_p < 10 and ten <= money):
 				pill_kept = code
-				pill_tens = 1 if code != 1 else clampi(mini((30 - held_p + 9) / 10, (money / 3) / ten), 1, 3)
+				# (the better pills' tens up to 50 held within that money: ten 銀丹 ran out between
+				# I51 and I52 at 830, the way back to the shops eight doors long, s147)
+				pill_tens = clampi(mini((50 - held_p + 9) / 10, (money / (2 if weak and code == 2 else 3)) / ten), 1, 4) \
+					if code != 1 else clampi(mini((p_max - held_p + 9) / 10, (money / 3) / ten), 1, 6)
 				pill_keep = ten * pill_tens
 				break
 	money -= pill_keep
@@ -1927,19 +1933,23 @@ func _reach(f: Node, g: Dictionary) -> void:
 				_path = []
 				still = 0
 				continue
-		if d < 0 and g["kind"] == "trigger" and not g.get("switch", false) and switches < 4:
+		if d < 0 and g["kind"] == "trigger" and not g.get("switch", false) and switches < 8:
 			# no way: a switch set in a wall first, as a player presses it (I51's t7 opens the
 			# shutter at (157,89) for the time on the map: shut again on each arrival, the party
 			# walked from I5B to I52 through it and never back, s144)
+			# (the nearest the door first: I51's t3-t6 were pressed before t7, the shutter's, s147)
 			var sw := -1
+			var sd := 1 << 30
+			var tg: Dictionary = f.map.triggers[i]
 			for j in f.map.triggers.size():
 				var o: Dictionary = f.map.triggers[j]
 				if j == i or pressed.has(j) or _dest(o) != "" or not (int(o["flags"]) & 0x80) \
 						or not (f.field.attr_at(int(o["x"]), int(o["y"])) & 4):
 					continue
-				if _plan_pass(f, {"kind": "trigger", "i": j, "why": "switch probe"}, false) >= 0:
+				var dd: int = absi(int(o["x"]) - int(tg["x"])) + absi(int(o["y"]) - int(tg["y"]))
+				if dd < sd and _plan_pass(f, {"kind": "trigger", "i": j, "why": "switch probe"}, false) >= 0:
 					sw = j
-					break
+					sd = dd
 			if sw >= 0:
 				switches += 1
 				pressed[sw] = true
@@ -2085,11 +2095,15 @@ func _reach(f: Node, g: Dictionary) -> void:
 			if _arrived_on < 0:
 				_probed = ""
 				_probe(f)   # set down off the doors (C20: on the other elevator's spot): the part by its doors
+			# (fired, or the last trigger: the spot's arrival can be the last fired, I20's t5 put the
+			# party on t7 and was never learnt, the trips back from the shops failed, s145)
 			if g["kind"] == "trigger" and _dest(f.map.triggers[i]) == "" and _arrived_on >= 0 and came_on >= 0 \
-					and f.field.last_trigger == i:
+					and _arrived_on != came_on and not SHOPS.has(map0) and (f.field.last_trigger == i or fired):
 				# a scripted spot's warp (C20's elevators): a way between the map's parts for the
 				# planner, from the part the party used it from
 				_warps["%s/%d/%d" % [map0, came_on, i]] = _arrived_on
+				if _trace:
+					_say("  warp learnt: %s t%d from t%d -> t%d" % [map0, i, came_on, _arrived_on])
 				# set down by another spot (C20: t8 -> t7, the party placed beside it): the nearest
 				# within a few steps is taken as the way back
 				var near_k := -1
@@ -2845,6 +2859,19 @@ func _probe(f: Node) -> void:
 			var op := _opener(f, k)
 			if op >= 0 and (_on_trigger(f.map.triggers[op], lead.x, lead.y) \
 					or _plan_pass(f, {"kind": "trigger", "i": op, "why": "back probe"}, false) >= 0):
+				r[k] = true
+	# a switch set in a wall within reach: the doors it may open count (I51's t7 opens the shutter
+	# to t2's part for the time on the map; probed shut from t0, I52 was out of reach, s146)
+	var switch_in_reach := false
+	for j in f.map.triggers.size():
+		var o: Dictionary = f.map.triggers[j]
+		if _dest(o) == "" and (int(o["flags"]) & 0x80) and (f.field.attr_at(int(o["x"]), int(o["y"])) & 4) \
+				and _plan_pass(f, {"kind": "trigger", "i": j, "why": "back probe"}, false) >= 0:
+			switch_in_reach = true
+			break
+	if switch_in_reach:
+		for k in f.map.triggers.size():
+			if _dest(f.map.triggers[k]) != "" and not r.has(k) and not (_noway.get(key, {}) as Dictionary).has(k):
 				r[k] = true
 	# one part of the map: the parts known before that share a door with it are the same
 	var parts: Array = _regions.get(f.map.id, [])

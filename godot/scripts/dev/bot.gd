@@ -2388,7 +2388,7 @@ func _plan_pass(f: Node, g: Dictionary, orient: bool) -> int:
 					node = Vector3i(p.x, p.y, 0)
 				elif avoid_triggers and _any_trigger(map, nx, ny, tr):
 					continue   # another trigger: its script is not the walkthrough's now
-				elif doors_only and _any_door(map, nx, ny):
+				elif doors_only and _any_door(map, nx, ny) and not _dead_door_at(map, nx, ny):
 					continue
 				if prev.has(node):
 					continue
@@ -2618,14 +2618,28 @@ func _free_spot(f: Node, take := false) -> int:
 	for j in f.map.triggers.size():
 		var t: Dictionary = f.map.triggers[j]
 		var key := "%s/%d" % [f.map.id, j]
-		if _dest(t) != "" or not (int(t["flags"]) & 0x80) or tried.has(key) or _dead.has("%s/%d/%d" % [f.map.id, j, _var4()]):
+		# (a script door with a map in the data too, unless where it leads is known: H1B's t0 says
+		# H51, its script warps to t8 beside t9, the walkthrough's door, s124)
+		if not (int(t["flags"]) & 0x80) or (_dest(t) != "" and _links.has(key)) or tried.has(key) \
+				or _dead.has("%s/%d/%d" % [f.map.id, j, _var4()]):
+			if _trace and (int(t["flags"]) & 0x80):
+				_say("  spot t%d skipped: link %s tried %s dead %s" % [j, str(_links.get(key, "")), tried.has(key),
+					_dead.has("%s/%d/%d" % [f.map.id, j, _var4()])])
 			continue
 		# a warp already learnt is a way the planner has, not one to try (F20's t6, the way back up
 		# t7's warp came from, before t14: s100)
 		if _warps.keys().any(func(wk: String) -> bool: return wk.begins_with(f.map.id + "/") and wk.ends_with("/%d" % j)):
 			continue
-		if _plan_pass(f, {"kind": "trigger", "i": j, "why": "probe"}, false) < 0:
-			tried[key] = true
+		var pd := _plan_pass(f, {"kind": "trigger", "i": j, "why": "probe"}, false)
+		if pd < 0:
+			# (past the people made walls too: they move; H1B's t0 behind the corridor's walker, s126)
+			_no_walls = true
+			pd = _plan_pass(f, {"kind": "trigger", "i": j, "why": "probe"}, false)
+			_no_walls = false
+		if pd < 0:
+			# (not marked tried: from elsewhere it may be reached, H1B's t0 from t12's corner, s126)
+			if _trace:
+				_say("  spot t%d skipped: no path" % j)
 			continue
 		if take:
 			tried[key] = true
@@ -2894,6 +2908,18 @@ static func _any_door(map, x: int, y: int) -> bool:
 		if _dest(t) != "" and _on_trigger(t, x, y):
 			return true
 	return false
+
+
+## A door here is a script door, or one that fired without moving the party (H1B's t12: H51 in the map
+## data, a strip across the corridor to t0; the probes would not cross it, s126).
+func _dead_door_at(map, x: int, y: int) -> bool:
+	for k in map.triggers.size():
+		var t: Dictionary = map.triggers[k]
+		# (a script door's script decides: t12 fired and moved nobody, yet was not marked dead)
+		if _dest(t) != "" and _on_trigger(t, x, y) and not (int(t["flags"]) & 0x80) \
+				and not _dead.has("%s/%d/%d" % [map.id, k, _var4()]):
+			return false
+	return true
 
 
 static func _any_trigger(map, x: int, y: int, except: Dictionary) -> bool:

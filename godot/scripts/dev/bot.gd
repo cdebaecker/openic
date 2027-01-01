@@ -459,7 +459,9 @@ func _choose_answer(p: Dictionary) -> int:
 			# a scripted spot's menu off the walkthrough (not a shop's counter: its SIVA terminal) (AK2's ride: "Get off" first): the next
 			# answer each time the spot is tried again
 			var sk := "%s/%d" % [f.map.id, ti]
-			var rot := int(_spot_rot.get(sk, 0))
+			# (from the second answer: the first is mostly "Cancel", H51's lift t10 "Cancel / Up /
+			# Down" was left after one try, s131)
+			var rot := int(_spot_rot.get(sk, 1))
 			_spot_rot[sk] = rot + 1
 			_say("menu (script, %d items) on spot %s: answer %d" % [int(p["n"]), sk, rot % int(p["n"])])
 			return rot % int(p["n"])
@@ -2009,12 +2011,20 @@ func _reach(f: Node, g: Dictionary) -> void:
 	if str(g["why"]).begins_with("walkthrough") and not no_path and what != "GAVE UP":
 		_aim = []
 		_aim_tries = 0
-	if str(g["why"]).begins_with("walkthrough") and no_path and g["kind"] == "trigger" and _aim_tries < 8 \
+	if str(g["why"]).begins_with("walkthrough") and no_path and g["kind"] == "trigger" and _aim_tries < 24 \
 			and is_instance_valid(f) and _field() == f and f.map.id == map0:
 		# in another part of the map (C51's t7: by C1B and back, then its inner doors): round by
 		# the map graph
 		_probe(f)
 		var h := _hops(map0, [], _arrived_on, i, map0)
+		# the same round twice and back where it started: the map graph guesses (a link's arrival
+		# not known is taken for anywhere); the spots then, the lifts among them (H51's t5 -> H5X
+		# -> t4 back to the same corner, eight times, s128)
+		var rk := "%s/%d/%d/%d" % [map0, i, _var4(), int(h[1]) if not h.is_empty() else -1]
+		if not h.is_empty():
+			_round_used[rk] = int(_round_used.get(rk, 0)) + 1
+			if int(_round_used[rk]) > 2:
+				h = []
 		if not h.is_empty():
 			_aim = [map0, i]
 			_aim_tries += 1
@@ -2043,6 +2053,15 @@ func _reach(f: Node, g: Dictionary) -> void:
 			_step = _cur_step
 			_say("walkthrough's t%d: no known way in %s, its spot t%d first" % [i, map0, sp])
 			await _reach(f, {"kind": "trigger", "i": sp, "why": "round (spot)"})
+			if _last_what.begins_with("fought"):
+				# a random battle on the way is not a try (H51: battles every few steps used up the
+				# lift's three tries and the 24 of the step, s130)
+				_aim_tries -= 1
+				var tried: Dictionary = _errand.get_or_add("warp_tried", {}) if not _errand.is_empty() \
+					else _walk_spots.get_or_add(_var4(), {})
+				var tk := "%s/%d" % [map0, sp]
+				if int(tried.get(tk, 0)) > 0:
+					tried[tk] = int(tried[tk]) - 1
 			return
 	if str(g["why"]).begins_with("walkthrough") and (what == "GAVE UP" or no_path):
 		_say("FAIL the walkthrough's %s could not be done" % g["why"])
@@ -2511,6 +2530,7 @@ func _far_cell(f: Node) -> Vector2i:
 
 
 var _explored := {}   # "map/trigger/var4": doors tried when no shop was known
+var _round_used := {}   # "map/goal/var4/first door" -> rounds walked that way to a walkthrough door
 
 
 ## The nearest door (by the known graph) whose destination at this point of the story was never
@@ -2620,10 +2640,12 @@ func _free_spot(f: Node, take := false) -> int:
 		var key := "%s/%d" % [f.map.id, j]
 		# (a script door with a map in the data too, unless where it leads is known: H1B's t0 says
 		# H51, its script warps to t8 beside t9, the walkthrough's door, s124)
-		if not (int(t["flags"]) & 0x80) or (_dest(t) != "" and _links.has(key)) or tried.has(key) \
+		# (each up to three times: a menu's answers go round, H51's lift t10 answered "Cancel" once
+		# and was done with, s129)
+		if not (int(t["flags"]) & 0x80) or (_dest(t) != "" and _links.has(key)) or int(tried.get(key, 0)) >= 3 \
 				or _dead.has("%s/%d/%d" % [f.map.id, j, _var4()]):
 			if _trace and (int(t["flags"]) & 0x80):
-				_say("  spot t%d skipped: link %s tried %s dead %s" % [j, str(_links.get(key, "")), tried.has(key),
+				_say("  spot t%d skipped: link %s tried %s dead %s" % [j, str(_links.get(key, "")), tried.get(key, 0),
 					_dead.has("%s/%d/%d" % [f.map.id, j, _var4()])])
 			continue
 		# a warp already learnt is a way the planner has, not one to try (F20's t6, the way back up
@@ -2642,7 +2664,7 @@ func _free_spot(f: Node, take := false) -> int:
 				_say("  spot t%d skipped: no path" % j)
 			continue
 		if take:
-			tried[key] = true
+			tried[key] = int(tried.get(key, 0)) + 1
 		return j
 	return -1
 

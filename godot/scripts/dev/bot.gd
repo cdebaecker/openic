@@ -94,6 +94,9 @@ var _equip_slot := -1
 var _saved := {}                # the bot's state at its last save: {step, map, talked}
 var _save_done := false
 var _heal := {}                 # the pill being used from the ITEM command
+var _once := {}                 # a route stretch for one visit of a map: {start, map, left}
+var _mheal := {}                # a heal cast from the MAGIC command: {caster, spell, idx, phase}
+var _mheal_tries := 0
 var _heal_pills := 0
 var _heal_tries := 0
 var _check_var4 := -1           # var 4 at the walkthrough's last check
@@ -490,9 +493,124 @@ func _pick_rows(p: Dictionary, want: int) -> void:
 		await _press("confirm")
 
 
+## A list of several columns: rows down or up, then the column, to the cell of that index.
+func _pick_cell(p: Dictionary, want: int) -> void:
+	var serial: int = p["serial"]
+	var cols := maxi(1, int(p.get("cols", 1)))
+	var n := 0
+	while BotView.point.get("serial", -1) == serial and n < 80:
+		var sel := int(p["sel"])
+		if sel < 0:
+			await _press("ui_down")
+			n += 1
+			continue
+		var at := int(p.get("top", 0)) * cols + sel
+		if at == want:
+			break
+		if at / cols != want / cols:
+			await _press("ui_down" if at / cols < want / cols else "ui_up")
+		else:
+			await _press("ui_right" if at % cols < want % cols else "ui_left")
+		n += 1
+	if BotView.point.get("serial", -1) == serial:
+		await _press("confirm")
+
+
+var _spell_rows: Array = []
+func _spell_data(sp: int) -> Dictionary:
+	if _spell_rows.is_empty():
+		_spell_rows = GameData.json("data/systems.json").get("spells", [])
+	return _spell_rows[sp] if sp < _spell_rows.size() else {}
+
+
+func _mp(f: Node, c: int) -> int:
+	return f.state.le16(GameState.OFF_CHARS + 40 * c + 10)
+
+
+## The field heals a member of the party can cast (栄気 +50 ... 完栄気 full), cheapest of those
+## that make up most of what is missing: {caster slot, spell, cost, name}, or none.
+const HEAL_SPELLS := [[10, 50], [11, 100], [12, 300], [13, 9999]]
+## In battle: the member (record 0-2) furthest below half its HP, and the healing spell of record
+## `idx` for it (the cheapest that makes up 80 % of the gap, else the strongest it has the qi for).
+func _battle_heal(f: Node, b: Dictionary, idx: int) -> Dictionary:
+	var BMm = f._battle.BM
+	var ids: Array = SYS.party(f.state)
+	var c: int = ids[idx] if idx < ids.size() else -1
+	if c < 0 or c > 7:
+		return {}
+	var worst := -1
+	var worst_r := 0.5
+	var gap := 0
+	for m: int in ids.size():
+		var cm: int = ids[m]
+		if cm < 0 or cm > 7:
+			continue
+		var hpm: int = BMm.br_get16(b, m, BMm.R.HP)
+		var mx: int = maxi(1, f.state.le16(GameState.OFF_CHARS + 40 * cm + 12))
+		if hpm > 0 and float(hpm) / mx < worst_r:
+			worst = m
+			worst_r = float(hpm) / mx
+			gap = mx - hpm
+	if worst < 0:
+		return {}
+	var sl: Variant = SYS.spell_list(f.state, c)
+	if sl == null:
+		return {}
+	var known := []
+	for col: Array in [sl["left"], sl["right"]]:
+		for sp: Dictionary in col:
+			known.append(int(sp["spell"]))
+	var mp := _mp(f, c)
+	var best := []
+	for hs in HEAL_SPELLS:
+		var sp: int = hs[0]
+		var cost: int = 0 if c == 6 else int(_spell_data(sp).get("cost", 0))
+		if not known.has(sp) or cost > mp:
+			continue
+		best = hs
+		if int(hs[1]) >= gap * 0.8:
+			break
+	if best.is_empty():
+		return {}
+	return {"cmd": 4, "spell": int(best[0]), "item": 0, "target": worst}
+
+
+func _magic_heal_plan(f: Node, below: float) -> Dictionary:
+	var party: Array = f.state.party_ids()
+	var missing := 0
+	for c in party:
+		if _short(f, int(c), below):
+			var o := GameState.OFF_CHARS + 40 * int(c)
+			missing = maxi(missing, f.state.le16(o + 12) - f.state.le16(o + 14))
+	if missing <= 0 or f.commands == null:
+		return {}
+	var best := {}
+	for slot in party.size():
+		var c: int = int(party[slot])
+		if c < 0 or _member_hp(f, c) <= 0.0:
+			continue
+		var ids: Array = f.commands.screens.spell_entries(slot)[1]
+		for hs in HEAL_SPELLS:
+			var sp: int = hs[0]
+			if not ids.has(sp):
+				continue
+			var cost: int = 0 if c == 6 else int(_spell_data(sp).get("cost", 0))
+			if c != 6 and _mp(f, c) < cost:
+				continue
+			# (the first spell that makes up 80 % of the worst gap, else the strongest one known)
+			var good: bool = int(hs[1]) >= missing * 0.8
+			if best.is_empty() or (good and not bool(best["good"])) or (good == bool(best["good"]) and \
+					(cost < int(best["cost"]) if good else int(hs[1]) > int(best["heals"]))):
+				best = {"caster": slot, "spell": sp, "cost": cost, "heals": int(hs[1]), "good": good,
+					"name": str(_spell_data(sp).get("name", sp))}
+	return best
+
+
 func _menu(p: Dictionary) -> void:
 	var win: String = p.get("win", "")
-	if _walk_answer() and win not in ["command", "charsel", "equipHead", "shopQty", "confirm", "load", "slots"]:
+	# (nor the MAGIC command's own: a heal cast on J30 took the statue's answer, s171)
+	if _walk_answer() and _mheal.is_empty() \
+			and win not in ["command", "charsel", "equipHead", "shopQty", "confirm", "load", "slots", "spellMode"]:
 		var a := int(_answers.pop_front())
 		_say("menu %s: the walkthrough's answer %d" % [win, a])
 		await _pick_rows(p, a)
@@ -501,6 +619,33 @@ func _menu(p: Dictionary) -> void:
 		var want := _intent
 		_intent = -1
 		await _pick_rows(p, want)
+		return
+	if win == "charsel" and not _mheal.is_empty():
+		# MAGIC: the caster first, then each member short while the qi lasts
+		var fm := _field()
+		if _mheal["phase"] == "caster":
+			_mheal["phase"] = "list"
+			await _pick_rows(p, int(_mheal["caster"]))
+			return
+		if _mheal["phase"] == "target":
+			var party_m: Array = fm.state.party_ids()
+			var caster_c: int = int(party_m[int(_mheal["caster"])])
+			var who_m := -1
+			if caster_c == 6 or _mp(fm, caster_c) >= int(_mheal["cost"]):
+				for slot in party_m.size():
+					if _short(fm, int(party_m[slot]), float(_mheal.get("below", 0.8))):
+						who_m = slot
+						break
+			if who_m >= 0:
+				_say("heal: %s on %s" % [_mheal["name"], _char_name(int(party_m[who_m]))])
+				await _pick_rows(p, who_m)
+				return
+			_mheal["phase"] = "done"
+		await _press("cancel")
+		return
+	if win == "spellMode" and not _mheal.is_empty():
+		_mheal["phase"] = "target"
+		await _pick_rows(p, 0)   # ［術効果］ 個別: one member at a time
 		return
 	if win == "charsel" and not _heal.is_empty():
 		# ITEM > use: the next member below 80 % HP (90 % before a step lost) while the pills last
@@ -583,6 +728,13 @@ func _list(p: Dictionary) -> void:
 		# the walkthrough's answer (the terminal's lists, ...)
 		want = int(_answers.pop_front())
 		_say("list %s: the walkthrough's answer %d" % [win, want])
+	elif p.get("list", "") == "fieldSpell":
+		if _mheal.is_empty() or _mheal["phase"] != "list":
+			await _press("cancel")
+			return
+		_mheal["phase"] = "mode"
+		await _pick_cell(p, (p["ids"] as Array).find(int(_mheal["spell"])))
+		return
 	elif win == "shopCat" and p.has("shop"):
 		if not _shop_planned:
 			_shop_planned = true
@@ -709,6 +861,13 @@ func _battle_cmd(p: Dictionary) -> void:
 				if f.state.item_count(code) > 0:
 					_battle_choice = {"cmd": 5, "spell": 0, "item": code, "target": worst}
 					break
+	if int(p["attempt"]) == 0 and (p["codes"] as Array).has(4):
+		# a member below half its HP and this one knows a healing spell it has the qi for: cast it
+		# before a pill goes (pills are 20 at most after 960, Kai's; battle 9 on J6Y lost with the
+		# party's qi unused, s177)
+		var hs := _battle_heal(f, b, int(p["idx"]))
+		if not hs.is_empty():
+			_battle_choice = hs
 	if int(_battle_choice["cmd"]) == 5 and int(_battle_choice["item"]) in [3, 4] and not int(b.get("event", 0)) \
 			and f.state.item_count(2) > 0:
 		_battle_choice["item"] = 2   # (金丹 and 神丹 kept for the event battles)
@@ -857,6 +1016,15 @@ func _field_turn(f: Node) -> void:
 		_skipped = {}
 		_say("on %s (t%d) var4 %d party %s lv %s HP %s money %d" % [f.map.id, _arrived_on, _var4(),
 			str(f.state.party_ids()), str(_levels(f)), str(_hp(f)), f.state.money()])
+		if not _once.is_empty() and str(_once["map"]) != "":
+			if f.map.id != str(_once["map"]):
+				_once["left"] = true
+			elif _once.has("left"):
+				_once.erase("left")
+				if _step > int(_once["start"]):
+					_say("back on %s inside a one-visit stretch: again from step %d" % [f.map.id, int(_once["start"])])
+					_step = int(_once["start"])
+					_answers = []
 	# the story went back: an event battle lost, the game restored its checkpoint (memory). Back to
 	# the walkthrough's step at that point; the step that lost is played again after training
 	var v4 := _var4()
@@ -930,7 +1098,7 @@ func _field_turn(f: Node) -> void:
 	_last_var4 = v4
 	# (short of what is given near here: the supplies first, not the next fight or guarded chest;
 	# J30 at 960, actors 8-11 and chest 5 one after the other, the pills gone, s158-s159)
-	if _explore and not (_errand.is_empty() and _short_near_supplier(f)):
+	if _explore and not (_errand.is_empty() and _short_near_supplier(f, false)):
 		var g := _next_goal(f)
 		if not g.is_empty():
 			await _reach(f, g)
@@ -976,6 +1144,12 @@ func _field_turn(f: Node) -> void:
 			if path.is_relative_path():
 				path = _out.path_join(path)
 			_write_block(f, path)
+		elif st == "once{":
+			# a stretch for one visit of the map (J30's statues: its ALWAYS turns them back and
+			# walls t3 off again on each entry): left before its end, it is walked again from here
+			_once = {"start": _step + 1, "map": ""}   # the map of its first step, when it is walked
+		elif st == "}once":
+			_once = {}
 		elif _cheat(st):
 			_say("step %d %s: a development shortcut, not taken" % [_step, st])
 		else:
@@ -1035,7 +1209,12 @@ func _field_turn(f: Node) -> void:
 		_errand = {}
 		_unfit_checked = ""
 	var pills_low: bool = _pills_low(f) and f.state.money() != _pills_trip_money   # (once, if nothing was bought)
-	if _errand.is_empty() and (unfit or _pills_low(f) or f.state.item_count(2) < SUPPLY_SHORT) and not _no_shot(f):
+	# (once topped up, the step first: the random battles on the two maps back to J30 took more
+	# than half of the 20 given, and the party turned back again without trying it, s163)
+	# (nor inside a stretch for one visit while the party can fight: leaving it undoes it, J30's
+	# statues turned back after each trip, s175)
+	if _errand.is_empty() and (unfit or ((_pills_low(f) or _short_near_supplier(f)) and _supply_hold != _step \
+			and not _in_once(f))) and not _no_shot(f):
 		# pills given, not sold: the one who tops them up, nearer than any pharmacy (after 960
 		# the shops are out of reach, J30's battles lost with 15 000 HD and no pills, s156)
 		_probe(f)
@@ -1044,7 +1223,7 @@ func _field_turn(f: Node) -> void:
 		var sk := "%s/%d/%d" % [f.map.id, _arrived_on, f.state.item_count(2)]
 		# (given for nothing: whenever short of what is given and it is near, as a player would;
 		# J30 at 960 set out on with 13 銀丹, five battles, lost, s157)
-		var short_only: bool = not unfit and not _pills_low(f)
+		var short_only: bool = not unfit and not _pills_low(f)   # (short of the need only: near ones)
 		if not sup.is_empty() and (ph.is_empty() or int(ph[2]) > int(sup[2]) + 2) \
 				and (not short_only or int(sup[2]) <= 2) \
 				and int(_supply_tries.get(sk, 0)) < 3:
@@ -1054,6 +1233,7 @@ func _field_turn(f: Node) -> void:
 					if j < f.events.n_actors and f.field.act[j].visible == 0x80:
 						_say("pills low: to %s's actor %d, who gives them" % [f.map.id, j])
 						_backs = 0   # (the walks back from it are the supplies', not the party taken off the map, s161)
+						_supply_hold = _step
 						await _reach(f, {"kind": "actor", "i": j, "why": "supplies"})
 						return
 			else:
@@ -1343,6 +1523,8 @@ func _field_turn(f: Node) -> void:
 				return
 			var map_t: String = f.map.id
 			var v4_t: int = _var4()
+			if not _once.is_empty() and str(_once["map"]) == "":
+				_once["map"] = map_t
 			var to_t: String = _dest(f.map.triggers[n])
 			var gw := {"kind": "trigger", "i": n, "why": "walkthrough " + st}
 			_probe(f)
@@ -1357,6 +1539,10 @@ func _field_turn(f: Node) -> void:
 				# t9, t5 and t0 into F10, then back up by t6)
 				gw["skip"] = true
 			await _reach(f, gw)
+			if not _last_what.begins_with("fought"):
+				_supply_hold = -1   # the step tried: supplies again when short
+			# (not a walk a random battle ended: J30's t1 at 960, one battle on the way and the
+			# party went back again, the step never reached, s168)
 			# (or any door step given up before its trigger fired: E50's t1 after a battle on the way, the
 			# party stuck on the stairs, was taken for done, s107)
 			if _field() == f and f.map != null and f.map.id == map_t and _var4() == v4_t \
@@ -1698,6 +1884,22 @@ func _heal_now(f: Node) -> bool:
 	if pills < _heal_pills:
 		_heal_tries = 0   # the last one was taken: only a heal that did nothing counts as a try
 	_heal_pills = pills
+	# the qi first (a spell of 栄気 casts on the field for what it costs, the pills only given 20
+	# at a time after 960: J30's walk lost with the pills gone and the party's qi full, s170)
+	var mh := _magic_heal_plan(f, 0.9 if before_lost else 0.5)
+	if mh.is_empty() or _mheal_tries >= 3:
+		if mh.is_empty():
+			_mheal_tries = 0
+	else:
+		_mheal_tries += 1
+		mh["phase"] = "caster"
+		mh["below"] = 0.9 if before_lost else 0.8
+		_mheal = mh
+		_intent = 0   # MAGIC
+		await _press("btn_return")
+		await _settle(f)
+		_mheal = {}
+		return true
 	if code and _heal_tries < 3:
 		_heal_tries += 1
 		_heal = {"code": code, "below": 0.9 if before_lost else 0.8}
@@ -1723,7 +1925,9 @@ func _short(f: Node, c: int, below: float) -> bool:
 	# (never at full HP: twice F60's loss is above anyone's maximum, and the ITEM menu picked a
 	# whole member again and again, s91–s93)
 	return missing > 0 and (_member_hp(f, c) < below \
-		or (loss > 0 and hp > 0 and (missing >= 50 or (hp <= 2 * loss and missing >= 20))))
+		or (loss > 0 and hp > 0 and (missing >= 80 or (hp <= 2 * loss and missing >= 20))))
+	# (80: most of a 銀丹's 100, not half of it: after 960 the pills are given 20 at a time, and
+	# top-ups of 30-50 after each battle on J22 left none for J30's, s169)
 
 
 var _fight_loss := {}   # map -> the most HP a member lost in one battle there
@@ -2933,6 +3137,7 @@ func _edges(m: String, arr := -1) -> Array:
 var _walk_spots := {}
 var _links_now := {}   # "map/trigger" -> [map, var4]: where a door led at this point of the story
 var _crossed := ["", -1]   # the map and trigger a walk last fired, for a door crossed on the way   # var4 -> "map/trigger" scripted spots tried for the walkthrough
+var _supply_hold := -1   # the step at which the party was last topped up, until that step is tried
 var _supply_tries := {}   # "map/arrived/銀丹 held": walks to a supplier from there
 var _foe_best := 1 << 30   # the lowest the foes' HP went in this battle
 var _foe_still := 0   # party turns since it went lower
@@ -3135,14 +3340,34 @@ func _sells_pills(m: String) -> bool:
 
 ## Fewer than 10 HP pills held (C5B's battles take two members down between two doors).
 ## Short of the pills a supplier gives for nothing, with one within two doors.
-func _short_near_supplier(f: Node) -> bool:
-	if f.state.item_count(2) >= SUPPLY_SHORT or _no_shot(f) \
+func _short_near_supplier(f: Node, trip := true) -> bool:
+	if _no_shot(f) or (trip and _supply_hold == _step and not _pills_out(f)) \
 			or int(_supply_tries.get("%s/%d/%d" % [f.map.id, _arrived_on, f.state.item_count(2)], 0)) >= 3:
 		return false
+	var d := _supplier_doors(f)
+	# (a trip back below a fixed half of what is given: at the need itself, 20 one door out,
+	# any pill used sent the party back and forth, J5X-J22, s166)
+	return d >= 0 and d <= 2 and f.state.item_count(2) < (SUPPLY_SHORT if trip else _supply_need(d))
+
+
+## On the map of a route stretch for one visit, inside it.
+func _in_once(f: Node) -> bool:
+	return not _once.is_empty() and f.map != null and str(_once["map"]) == f.map.id
+
+
+## Doors to the nearest supplier (0 on its map, -1 none known).
+func _supplier_doors(f: Node) -> int:
 	if SUPPLIERS.has(f.map.id):
-		return true
+		return 0
 	var sup := _hops(f.map.id, SUPPLIERS.keys(), _arrived_on)
-	return not sup.is_empty() and int(sup[2]) <= 2
+	return -1 if sup.is_empty() else int(sup[2])
+
+
+## 銀丹 to hold before a fight or a chest this many doors from the supplier: the fight's and
+## some for each map of the walk back (below 20, the most given, or none is ever fought) (J30's chests and actors at 960 cleared down to 9,
+## the two maps back to J5X lost on, twice, s165)
+func _supply_need(doors: int) -> int:
+	return SUPPLY_SHORT + 5 * doors
 
 
 func _pills_low(f: Node) -> bool:

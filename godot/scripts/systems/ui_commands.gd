@@ -131,6 +131,7 @@ func _magic() -> void:
 		var top := 0
 		while true:
 			var se := screens.spell_entries(slot)
+			BotView.ctx = {"list": "fieldSpell", "ids": se[1]}
 			var r: Dictionary = await ui.run_list(list_win, 0, cursor, top, 2, 6, se[0])
 			top = r["top"]
 			var k: int = r["index"]
